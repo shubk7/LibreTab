@@ -99,6 +99,19 @@ Status: Accepted
 Decision: libvirt/QEMU VMs, used only to check that things work (never for performance). Each run starts from a clean read-only base image using a throwaway overlay, and is driven only through `just vm-*` recipes that return one JSON result. Images and state live outside the repo; the repo holds only the scripts and templates to rebuild them. The maintainer supplies the Windows 11 ISO. The agent sets the VMs up when first needed, following the runbook in TESTING.md.
 Consequences: Fresh state on every run is trivially guaranteed. Initial image builds are slow and need a few privileged steps, each approved by the maintainer.
 
+## ADR-0019: Protocol serialization is postcard, records are u16 length-prefixed
+Status: Accepted
+Context: PROTOCOL.md left the control-message schema format open (protobuf or postcard). Protobuf would add a compiler, a `build.rs` step and two generated code paths. The Android client does not parse control messages itself: it calls the shared Rust crate through UniFFI (ADR-0011), so the format only has to be readable by Rust. Noise messages are variable length and a byte stream needs message boundaries; PROTOCOL.md did not name a delimiter.
+Decision: Serialize control messages and the handshake `Hello` payload with postcard 1.1 (serde). Prefix every Noise message on the wire (handshake and transport) with a 2-byte little-endian length. The maximum Noise message is 65535 bytes, which fits the prefix exactly.
+Consequences: No schema compiler, deterministic encoding, and one implementation. Schema evolution is by appending fields and bumping the protocol minor version; fields cannot be reordered or renumbered. Unknown postcard enum variants are a decode error, so adding a variant needs a minor-version bump and a version check. The length prefix adds 2 bytes per record and lets a reader allocate before decrypting; the reader bounds the allocation at 65535 bytes.
+
+## ADR-0020: Pairing code is HKDF-SHA256 over the handshake hash
+Status: Accepted
+Context: PROTOCOL.md specified `code = int(HKDF(h, "libretab-sas-v1")[0..4]) mod 1_000_000` but left the HKDF hash and byte order open. Both sides must derive bit-identical codes from the final Noise handshake hash.
+Decision: `code = LE_u32(HKDF-SHA256(IKM = h, salt = none, info = "libretab-sas-v1")[0..4]) mod 1_000_000`, zero-padded to six digits. `h` is the final 32-byte handshake hash from `snow::HandshakeState::get_handshake_hash()`.
+Consequences: Deterministic and easy to reimplement in a test vector. Changing the hash, the info string or the byte order invalidates every stored pairing expectation and needs a protocol major bump. The code is displayed, not secret, but it is never logged.
+
+
 ---
 
 ## Template

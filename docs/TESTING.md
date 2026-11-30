@@ -20,6 +20,8 @@
 
 What to cover: pairing success/mismatch/timeout, reconnect and fallback, key revocation, mode list to EDID, back-pressure and frame dropping, channel priority (input is not starved by a keyframe), malformed frames, version mismatch.
 
+Current Tier 1 coverage (`crates/libretab-simclient/tests/tier1.rs`): pairing with matching codes, both Noise roles, reconnect with stored keys, control round-trip, and a multi-chunk video frame. Still to add: mismatch/timeout, revocation, back-pressure, channel priority, malformed frames and version-mismatch cases at the session level.
+
 ### Tier 2: VM harness
 
 Goal: check function in clean, repeatable environments. VMs never measure performance.

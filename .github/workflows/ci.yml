@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, tests, licenses)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny,cargo-audit
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Unit tests
+        run: cargo nextest run --workspace
+
+      - name: Tier 1 simulated-tablet tests
+        run: cargo nextest run -p libretab-simclient --features simclient-tests
+
+      - name: Licenses, advisories, bans, sources
+        run: cargo deny check
+
+      - name: RustSec audit
+        run: cargo audit
+
+  # TODO: Android build, ktlint, detekt and unit tests once android/ exists.
+  # TODO: Windows driver build check once driver/windows/ exists.
+  # TODO: build the framing/message fuzz targets (needs nightly) once fuzz/ exists.

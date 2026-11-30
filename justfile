@@ -30,7 +30,7 @@ fmt:
 # Formatting check, clippy (warnings are errors), license/advisory checks
 lint:
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo deny check
     # TODO: add Kotlin lint once android/ exists: cd android && ./gradlew ktlintCheck detekt
 
@@ -40,7 +40,7 @@ test:
 
 # Integration tests against the simulated tablet (libretab-simclient)
 sim:
-    cargo nextest run --workspace --features simclient-tests
+    cargo nextest run -p libretab-simclient --features simclient-tests
 
 # Build the Android app (debug)
 android:

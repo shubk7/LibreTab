@@ -1,0 +1,11 @@
+# cargo-audit configuration. CI runs `cargo audit` in addition to `cargo deny`.
+#
+# Keep ignores in sync with deny.toml and always state why.
+
+[advisories]
+ignore = [
+    # Only affects curve25519-dalek's AVX-512 backend, which is never selected
+    # in our builds (stable toolchain, no AVX-512 target features). snow 0.10
+    # pins ^4.1.3; revisit when it accepts >= 5.1.0.
+    "RUSTSEC-2026-0620",
+]

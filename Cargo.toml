@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+repository = "https://github.com/shubk7/LibreTab"
+authors = ["LibreTab contributors"]
+
+[workspace.dependencies]
+# Internal crates (`path` dependencies are added per crate).
+libretab-proto = { path = "crates/libretab-proto", version = "0.1.0" }
+libretab-core = { path = "crates/libretab-core", version = "0.1.0" }
+
+# Error handling and logging.
+thiserror = "2.0"
+tracing = "0.1"
+
+# Protocol serialization. See ADR-0019.
+serde = { version = "1.0", features = ["derive"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+
+# Noise protocol. See ADR-0006.
+snow = "0.10"
+zeroize = "1.8"
+
+# SAS derivation (HKDF-SHA256). See ADR-0020.
+hkdf = "0.12"
+sha2 = "0.10"
+
+# Testing.
+hex = "0.4"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = "warn"

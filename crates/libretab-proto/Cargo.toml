@@ -1,0 +1,25 @@
+[package]
+name = "libretab-proto"
+description = "LibreTab wire protocol: framing, control messages and Noise sessions (shared with Android)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+postcard.workspace = true
+snow.workspace = true
+zeroize.workspace = true
+hkdf.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+
+[lints]
+workspace = true

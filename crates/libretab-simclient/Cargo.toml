@@ -1,0 +1,26 @@
+[package]
+name = "libretab-simclient"
+description = "Simulated Android tablet for LibreTab host tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# Enables the Tier 1 integration tests. `just sim` turns this on; `just test`
+# keeps them out of the fast unit-test run.
+simclient-tests = []
+
+[dependencies]
+libretab-core.workspace = true
+libretab-proto.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+
+[lints]
+workspace = true

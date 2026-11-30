@@ -1,0 +1,44 @@
+# cargo-deny configuration. Run `just lint` or `cargo deny check`.
+#
+# The project is GPL-3.0-only (ADR-0001), so every dependency must be
+# GPLv3-compatible. Keep this list minimal and add a license only with a reason.
+
+[graph]
+# Check the whole dependency graph, including target-specific dependencies.
+all-features = true
+
+[advisories]
+version = 2
+yanked = "warn"
+# The advisory database is fetched from RustSec; CI runs `cargo deny check`.
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend only. snow 0.10 pins ^4.1.3 and we build on stable without AVX-512 target features, so the affected backend is never selected. Revisit when snow accepts curve25519-dalek >= 5.1.0." },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    # The project itself.
+    "GPL-3.0-only",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Do not allow dependencies that plant themselves in the build in surprising ways.
+deny = [
+    { name = "openssl" },
+    { name = "openssl-sys" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

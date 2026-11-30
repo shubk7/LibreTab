@@ -1,0 +1,319 @@
+//! Tier 1 integration tests: a real host session against the simulated tablet.
+//!
+//! These run over TCP loopback, exercising the same code paths as a real
+//! transport: Noise handshake, record framing, chunking and reassembly. They do
+//! not need a tablet, a VM or any hardware, so they run in CI.
+//!
+//! Run with `just sim` (enables the `simclient-tests` feature).
+
+#![cfg(feature = "simclient-tests")]
+
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+use std::time::Duration;
+
+use libretab_core::{BoxedStream, Role, Session};
+use libretab_proto::framing::{Channel, FrameFlags};
+use libretab_proto::messages::{
+    Capabilities, DisplayMode, Goodbye, GoodbyeReason, Hello, InputCapabilities, MediaCapabilities,
+    Message, PROTOCOL_VERSION, Ping, Pong,
+};
+use libretab_proto::noise::LocalKeypair;
+use libretab_simclient::SimTablet;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn host_hello() -> Hello {
+    Hello {
+        version: PROTOCOL_VERSION,
+        device_name: "test host".into(),
+        capabilities: Capabilities {
+            display_modes: vec![DisplayMode {
+                width: 2000,
+                height: 1200,
+                refresh_mhz: 60_000,
+            }],
+            decoders: Vec::new(),
+            input: InputCapabilities {
+                touch_points: 0,
+                pen: None,
+            },
+            media: MediaCapabilities {
+                camera: false,
+                camera_count: 0,
+                microphone: false,
+                speakers: false,
+            },
+            app_version: "test".into(),
+        },
+    }
+}
+
+/// A connected loopback pair with timeouts, so a broken test fails instead of
+/// hanging CI forever.
+fn loopback_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let client = TcpStream::connect(addr).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    for stream in [&server, &client] {
+        stream
+            .set_read_timeout(Some(TIMEOUT))
+            .expect("read timeout");
+        stream
+            .set_write_timeout(Some(TIMEOUT))
+            .expect("write timeout");
+        stream.set_nodelay(true).expect("no delay");
+    }
+    (server, client)
+}
+
+fn patterned_payload(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+/// Pair a host keypair with the simulated tablet, with the given roles, and
+/// check both sides learned the other's static key.
+///
+/// Returns both sessions plus the host keypair, which is moved through the
+/// worker thread so a test can reconnect with the same identity.
+fn pair_sessions(
+    host_key: LocalKeypair,
+    tablet: &SimTablet,
+    host_role: Role,
+    tablet_role: Role,
+) -> (Session, Session, LocalKeypair) {
+    let host_public = host_key.public_key();
+    let tablet_public = tablet.public_key();
+    let (server, client) = loopback_pair();
+
+    let host_thread = thread::spawn(move || {
+        let pending = libretab_core::session::pair(
+            Box::new(server) as BoxedStream,
+            host_role,
+            &host_key,
+            host_hello(),
+        )
+        .expect("host pairing");
+        let sas = pending.sas();
+        let peer = *pending.peer_static();
+        (pending, sas, peer, host_key)
+    });
+
+    let tablet_pending = tablet
+        .pair(Box::new(client) as BoxedStream, tablet_role)
+        .expect("tablet pairing");
+
+    let (host_pending, host_sas, host_peer, host_key) = host_thread.join().expect("host thread");
+
+    assert_eq!(tablet_pending.sas(), host_sas, "codes must match");
+    assert_eq!(host_peer, tablet_public, "host learned the tablet key");
+    assert_eq!(
+        *tablet_pending.peer_static(),
+        host_public,
+        "tablet learned the host key"
+    );
+
+    (host_pending.confirm(), tablet_pending.confirm(), host_key)
+}
+
+#[test]
+fn pairing_establishes_an_authenticated_session() {
+    let tablet = SimTablet::new("Galaxy Tab S6 Lite (sim)").expect("tablet");
+    let host_key = LocalKeypair::generate().expect("host key");
+    let host_public = host_key.public_key();
+    let tablet_public = tablet.public_key();
+    let (server, client) = loopback_pair();
+
+    let host_thread = thread::spawn(move || {
+        let pending = libretab_core::session::pair(
+            Box::new(server) as BoxedStream,
+            Role::Responder,
+            &host_key,
+            host_hello(),
+        )
+        .expect("host pairing");
+        let sas = pending.sas();
+        let peer = *pending.peer_static();
+        (pending, sas, peer)
+    });
+
+    let tablet_pending = tablet
+        .pair(Box::new(client) as BoxedStream, Role::Initiator)
+        .expect("tablet pairing");
+    let (host_pending, host_sas, host_peer) = host_thread.join().expect("host thread");
+
+    assert_eq!(tablet_pending.sas(), host_sas);
+    assert_eq!(host_peer, tablet_public);
+    assert_eq!(*tablet_pending.peer_static(), host_public);
+
+    let host_session = host_pending.confirm();
+    let tablet_session = tablet_pending.confirm();
+
+    assert_eq!(
+        host_session.peer_hello().device_name,
+        tablet.hello().device_name
+    );
+    assert_eq!(tablet_session.peer_hello().device_name, "test host");
+}
+
+#[test]
+fn exchanges_control_messages_and_chunked_video() {
+    let tablet = SimTablet::new("sim tablet").expect("tablet");
+    let host_key = LocalKeypair::generate().expect("host key");
+    let host_public = host_key.public_key();
+    let tablet_public = tablet.public_key();
+    let (server, client) = loopback_pair();
+
+    let host_thread = thread::spawn(move || {
+        let pending = libretab_core::session::pair(
+            Box::new(server) as BoxedStream,
+            Role::Responder,
+            &host_key,
+            host_hello(),
+        )
+        .expect("host pairing");
+        let mut session = pending.confirm();
+
+        // Wait for the tablet's ping and answer it.
+        match session.recv_message().expect("ping") {
+            Message::Ping(Ping { nonce, sent_us }) => {
+                session
+                    .send_message(&Message::Pong(Pong { nonce, sent_us }))
+                    .expect("pong");
+            }
+            other => panic!("expected ping, got {other:?}"),
+        }
+
+        // Send a frame large enough to need several chunks.
+        let payload = patterned_payload(200_000);
+        session
+            .send_frame(Channel::Video, FrameFlags::KEYFRAME, 1_234, &payload)
+            .expect("video frame");
+
+        session
+    });
+
+    let mut tablet_session = tablet
+        .pair(Box::new(client) as BoxedStream, Role::Initiator)
+        .expect("tablet pairing")
+        .confirm();
+    assert_eq!(*tablet_session.peer_static(), host_public);
+
+    tablet_session
+        .send_message(&Message::Ping(Ping {
+            nonce: 7,
+            sent_us: 42,
+        }))
+        .expect("ping");
+    match tablet_session.recv_message().expect("pong") {
+        Message::Pong(Pong { nonce, sent_us }) => {
+            assert_eq!(nonce, 7);
+            assert_eq!(sent_us, 42);
+        }
+        other => panic!("expected pong, got {other:?}"),
+    }
+
+    let frame = tablet_session.recv_frame().expect("video frame");
+    assert_eq!(frame.channel, Channel::Video);
+    assert_eq!(frame.frame_id, 0);
+    assert_eq!(frame.pts_us, 1_234);
+    assert!(frame.is_keyframe());
+    assert_eq!(frame.payload, patterned_payload(200_000));
+
+    let host_session = host_thread.join().expect("host thread");
+    assert_eq!(*host_session.peer_static(), tablet_public);
+}
+
+#[test]
+fn reconnect_after_pairing_skips_the_numeric_code() {
+    let tablet = SimTablet::new("sim tablet").expect("tablet");
+    let host_key = LocalKeypair::generate().expect("host key");
+    let host_public = host_key.public_key();
+
+    // First pair (and throw the sessions away), as an app restart would.
+    let (host, tablet_session, host_key) =
+        pair_sessions(host_key, &tablet, Role::Initiator, Role::Responder);
+    assert_eq!(*host.peer_static(), tablet.public_key());
+    assert_eq!(*tablet_session.peer_static(), host_public);
+    drop(host);
+    drop(tablet_session);
+
+    // Reconnect with the stored keys.
+    let tablet_public = tablet.public_key();
+    let (server, client) = loopback_pair();
+
+    let host_thread = thread::spawn(move || {
+        libretab_core::session::reconnect(
+            Box::new(server) as BoxedStream,
+            Role::Initiator,
+            &host_key,
+            Some(&tablet_public),
+            host_hello(),
+        )
+        .expect("host reconnect")
+    });
+
+    let mut tablet_session = tablet
+        .reconnect(Box::new(client) as BoxedStream, Role::Responder, None)
+        .expect("tablet reconnect");
+
+    // The responder side learns the initiator's key and must verify it.
+    assert_eq!(*tablet_session.peer_static(), host_public);
+    tablet_session
+        .send_message(&Message::Goodbye(Goodbye {
+            reason: GoodbyeReason::UserRequested,
+        }))
+        .expect("goodbye");
+
+    let mut host_session = host_thread.join().expect("host thread");
+    assert_eq!(*host_session.peer_static(), tablet.public_key());
+    assert_eq!(
+        host_session.peer_hello().device_name,
+        tablet.hello().device_name
+    );
+    match host_session.recv_message().expect("goodbye") {
+        Message::Goodbye(_) => {}
+        other => panic!("expected goodbye, got {other:?}"),
+    }
+}
+
+#[test]
+fn either_side_can_be_the_noise_initiator() {
+    let tablet = SimTablet::new("sim tablet").expect("tablet");
+    let host_key = LocalKeypair::generate().expect("host key");
+    let host_public = host_key.public_key();
+
+    // Pair first so both sides have a stored identity.
+    let (host, tablet_session, host_key) =
+        pair_sessions(host_key, &tablet, Role::Responder, Role::Initiator);
+    assert_eq!(*host.peer_static(), tablet.public_key());
+    assert_eq!(*tablet_session.peer_static(), host_public);
+    drop(host);
+    drop(tablet_session);
+
+    // This time the tablet opens the stream and is the Noise initiator.
+    let (server, client) = loopback_pair();
+    let host_thread = thread::spawn(move || {
+        libretab_core::session::reconnect(
+            Box::new(server) as BoxedStream,
+            Role::Responder,
+            &host_key,
+            None,
+            host_hello(),
+        )
+        .expect("host reconnect")
+    });
+
+    let tablet_session = tablet
+        .reconnect(
+            Box::new(client) as BoxedStream,
+            Role::Initiator,
+            Some(&host_public),
+        )
+        .expect("tablet reconnect");
+    assert_eq!(*tablet_session.peer_static(), host_public);
+
+    let host_session = host_thread.join().expect("host thread");
+    assert_eq!(*host_session.peer_static(), tablet.public_key());
+}

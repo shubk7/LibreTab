@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned so a fresh clone builds reproducibly. CI uses this file.
+channel = "1.99.1"
+components = ["rustfmt", "clippy", "llvm-tools"]
+profile = "minimal"

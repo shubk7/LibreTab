@@ -34,12 +34,14 @@ Each transport provides an ordered reliable byte stream. The Noise **initiator i
 - Protocol names: `Noise_XX_25519_ChaChaPoly_BLAKE2s` for pairing and `Noise_IK_25519_ChaChaPoly_BLAKE2s` for reconnects. Cipher suite may change to AES-GCM if hardware acceleration measurements favor it. Record any change in DECISIONS.md.
 - Library: `snow` (Rust). One implementation, shared with Android through `libretab-proto`.
 - Static keys: one X25519 keypair per device, generated at first run, stored in the platform keystore where possible (Android Keystore wrapping; Linux Secret Service or a file with 0600 permissions; Windows DPAPI). **(verify exact storage choices in the security spike)**
-- Handshake payload (inside the encrypted handshake messages): protocol version, device name, device capabilities (see below).
+- Handshake payload (inside the encrypted handshake messages): a postcard-encoded `Hello` with protocol version, device name and device capabilities (see below). The payload travels only in encrypted handshake messages, never in the first, plaintext `XX` message. See ADR-0019.
 
 ### First pairing (XX)
 
 1. Both sides run `XX`. Static keys are exchanged and bound into the handshake hash.
-2. Both sides derive a **6-digit code** from the final handshake hash: `code = int(HKDF(h, "libretab-sas-v1")[0..4]) mod 1_000_000`, zero-padded. (Exact derivation to be fixed in the first protocol implementation and documented here.)
+2. Both sides derive a **6-digit code** from the final handshake hash:
+   `code = LE_u32(HKDF-SHA256(IKM = h, salt = none, info = "libretab-sas-v1")[0..4]) mod 1_000_000`, zero-padded.
+   `h` is the final 32-byte handshake hash. Both sides compute the same `h` after the last handshake message. See ADR-0020.
 3. Both screens show the code. The user confirms they match, like Bluetooth numeric comparison. Mismatch or timeout aborts and stores nothing.
 4. On confirmation each side stores the peer's static public key and a name.
 5. Pairing attempts are rate-limited, and the tablet shows an explicit "Trust this PC?" prompt.
@@ -49,8 +51,9 @@ An active man-in-the-middle ends up with different handshake hashes on each leg,
 ### Reconnect (IK) with fallback
 
 - The initiator already knows the responder's static key, so `IK` gives a fast reconnect.
-- If `IK` fails (unknown or revoked peer, key changed), fall back via the Noise `XXfallback` pattern, which leads to the pairing flow with the numeric code. Never silently trust a new key.
+- If `IK` fails (unknown or revoked peer, key changed), fall back to the pairing flow with the numeric code. Never silently trust a new key.
 - Unpairing deletes the stored peer key on that side. The other side finds out on its next connect.
+- Implementation note (v0): `snow` 0.10 cannot switch an in-flight `XX` responder into `XXfallback`, so the fallback is to close the connection and start a fresh `XX` pairing. The user-visible result is identical; it only costs extra round trips. Use the in-band `XXfallback` once the library supports it.
 
 ### Transport encryption
 
@@ -61,7 +64,11 @@ An active man-in-the-middle ends up with different handshake hashes on each leg,
 
 ## Framing
 
-Each Noise record carries one frame chunk:
+### Record delimiting
+
+A reliable stream has no message boundaries, so every Noise message is preceded by a 2-byte little-endian length (handshake messages and transport records alike). The protocol maximum of 65535 bytes fits exactly, and a reader can bound its allocation before reading. See ADR-0019.
+
+Each Noise transport record carries exactly one frame chunk:
 
 ```
 channel   u8     see table
@@ -96,7 +103,7 @@ A scheduler on the sender picks the next chunk by **channel priority**, so a lar
 
 ## Control messages (sketch)
 
-Serialized with a compact schema format (protobuf or postcard; choose in an ADR before the first implementation). Messages: `Hello`, `Capabilities`, `StartDisplay`, `SetMode`, `KeyframeRequest`, `Ping`/`Pong`, `Stats`, `Goodbye`.
+Serialized with postcard (ADR-0019). The handshake `Hello` payload (version, device name, capabilities) is the first message a peer sends, inside the encrypted handshake. Control messages: `Capabilities` (re-sent when they change), `StartDisplay`, `SetMode`, `KeyframeRequest`, `Ping`/`Pong`, `Stats`, `Goodbye`.
 
 ### Capabilities (tablet -> host)
 
@@ -108,7 +115,7 @@ Serialized with a compact schema format (protobuf or postcard; choose in an ADR 
 
 ### Version negotiation
 
-Protocol major version must match. Minor versions add optional fields. A mismatch shows a clear "update the app/host" message on both sides.
+Protocol v0 is version `0.1` (`major.minor`). Major versions must match exactly. Minor versions add optional fields, new message variants and new channel payload types; a peer ignores what it does not understand only where the encoding allows it (postcard cannot skip an unknown enum variant, so new variants require a minor bump and are only sent after negotiation). A major mismatch shows a clear "update the app/host" message on both sides.
 
 ## Input mapping
 

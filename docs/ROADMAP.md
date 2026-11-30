@@ -14,18 +14,18 @@ Goal: remove the biggest unknowns before building on them. Each spike is time-bo
 - [ ] **S2 FFmpeg low-latency encode:** test pattern to H.264 via NVENC, VAAPI and software. Measure encode time per frame and bitstream behavior (no B-frames, IDR on demand, intra-refresh).
 - [ ] **S3 Android decode:** receive H.264 over an ADB forward and decode with `MediaCodec` low-latency to a `SurfaceView`. Measure decode time. Query real codec capabilities on the Tab S6 Lite.
 - [ ] **S4 IddCx in a VM:** build Microsoft's sample/existing IDD driver, install with test signing, create a monitor with a custom mode list.
-- [ ] **S5 Noise + shared core:** `snow` XX/IK in `libretab-proto`, exposed to Kotlin through UniFFI with `cargo-ndk`; numeric code displayed on both sides.
+- [~] **S5 Noise + shared core:** `snow` XX/IK in `libretab-proto`, exposed to Kotlin through UniFFI with `cargo-ndk`; numeric code displayed on both sides. Rust side implemented and tested against the simulated tablet; UniFFI and the Android UI remain.
 - [ ] **S6 Pen and touch:** record real S Pen `MotionEvent` fields; create a uinput tablet/touch device on KDE; verify output mapping; check Windows pointer injection pen fields.
 
-- [ ] Tooling: `justfile` recipes and scripts for what the spikes need, `.gitignore`, GitHub Actions CI skeleton
+- [x] Tooling: `justfile` recipes and scripts for what the spikes need, `.gitignore`, GitHub Actions CI skeleton
 - [ ] VMs, set up when first needed by the runbook in TESTING.md: Windows 11 guest (before S4), KDE Plasma guest (before the first Linux Tier 2 suite), Android emulator (when app tests start)
 
 Exit criteria: each spike answered its question or showed the approach is wrong. If S1 fails badly, evaluate KWin virtual outputs before continuing (ADR-0003).
 
 ## M1: Linux display vertical slice (ADB)
 
-- [ ] Workspace, CI, `justfile`, `libretab-simclient`
-- [ ] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
+- [~] Workspace, CI, `justfile`, `libretab-simclient`
+- [x] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
 - [ ] `ADB` transport
 - [ ] `DisplayBackend` with evdi; EDID from tablet mode list
 - [ ] FFmpeg encoder (H.264), dirty-rect skipping
@@ -102,7 +102,7 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 | R-004 | Encoding | FFmpeg encoder wrappers may not expose the low-latency controls we need (reference invalidation, intra refresh, slice output) | Spike S2 | open |
 | R-005 | Android | Real `MediaCodec` low-latency decode time and codec capabilities on the Tab S6 Lite | Spike S3 | open |
 | R-006 | Input | Exact S Pen fields (pressure, tilt, hover, buttons) and mapping of a uinput device to the virtual output on KWin | Spike S6 | open |
-| R-007 | Protocol | Noise message size limit (65535) vs frame chunking and priority behavior; future datagram nonce handling | Protocol v0 implementation + fuzzing | open |
+| R-007 | Protocol | Noise message size limit (65535) vs frame chunking and priority behavior; future datagram nonce handling | Protocol v0 implementation + fuzzing | open (chunking implemented and tested; priority scheduler and fuzzing pending) |
 | R-008 | Testing | evdi inside a Linux VM may not work with virtual GPUs; Windows VM + Android emulator + builds on 16 GB RAM | Early VM harness trial | open |
 | R-009 | Display | Tab S6 Lite is likely 60 Hz only; high-refresh behavior cannot be validated without another device | Acquire or borrow a second tablet | open |
 | R-010 | Linux UX | Stock GNOME has no tray; touch-to-output mapping differs per compositor | Later compositor work | open |
