@@ -10,11 +10,14 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use libretab_core::{
-    ANDROID_ABSTRACT_SERVICE, AdbClient, BoxedStream, OutgoingQueue, QueuedFrame, Role, Session,
+    ANDROID_ABSTRACT_SERVICE, AdbClient, BoxedStream, Error, OutgoingQueue, QueuedFrame, Role,
+    Session,
 };
 use libretab_proto::framing::{Channel, FrameFlags};
 use libretab_proto::messages::{
@@ -462,4 +465,206 @@ fn adb_transport_opens_the_app_socket_and_pairs() {
         }
         other => panic!("expected ping, got {other:?}"),
     }
+}
+
+#[test]
+fn a_rejected_pairing_closes_the_connection() {
+    let tablet = SimTablet::new("sim tablet").expect("tablet");
+    let host_key = LocalKeypair::generate().expect("host key");
+    let (server, client) = loopback_pair();
+
+    let host_thread = thread::spawn(move || {
+        let pending = libretab_core::session::pair(
+            Box::new(server) as BoxedStream,
+            Role::Responder,
+            &host_key,
+            host_hello(),
+        )
+        .expect("host pairing");
+        // The user said the codes do not match: drop instead of confirming.
+        drop(pending);
+    });
+
+    let mut tablet_session = tablet
+        .pair(Box::new(client) as BoxedStream, Role::Initiator)
+        .expect("tablet pairing")
+        .confirm();
+    host_thread.join().expect("host thread");
+
+    let error = tablet_session.recv_frame().expect_err("peer hung up");
+    assert!(
+        matches!(error, Error::Closed | Error::Io(_)),
+        "a rejected pairing must kill the session, got {error:?}"
+    );
+}
+
+#[test]
+fn pairing_rejects_a_zero_length_handshake_record() {
+    let host_key = LocalKeypair::generate().expect("host key");
+    let (server, mut peer) = loopback_pair();
+
+    let peer_thread = thread::spawn(move || {
+        // Let the initiator send its first handshake message, then answer with
+        // an impossible record length.
+        let mut buf = [0u8; 1024];
+        let _ = peer.read(&mut buf).expect("read first message");
+        peer.write_all(&[0, 0]).expect("bad prefix");
+        peer.flush().expect("flush");
+    });
+
+    let error = libretab_core::session::pair(
+        Box::new(server) as BoxedStream,
+        Role::Initiator,
+        &host_key,
+        host_hello(),
+    )
+    .expect_err("must reject");
+    assert!(matches!(error, Error::InvalidRecordLength(0)));
+    peer_thread.join().expect("peer thread");
+}
+
+#[test]
+fn pairing_gives_up_when_the_peer_stops_answering() {
+    let host_key = LocalKeypair::generate().expect("host key");
+    // Keep the peer alive but silent: dropping it would be an EOF, not a timeout.
+    let (server, _silent_peer) = loopback_pair();
+    server
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("read timeout");
+
+    let error = libretab_core::session::pair(
+        Box::new(server) as BoxedStream,
+        Role::Initiator,
+        &host_key,
+        host_hello(),
+    )
+    .expect_err("must time out");
+
+    match error {
+        Error::Io(error) => assert!(
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+            "expected a read timeout, got {:?}",
+            error.kind()
+        ),
+        other => panic!("expected an io timeout, got {other:?}"),
+    }
+}
+
+#[test]
+fn reconnect_rejects_a_changed_host_key() {
+    let tablet = SimTablet::new("sim tablet").expect("tablet");
+    let original = LocalKeypair::generate().expect("host key");
+    let original_public = original.public_key();
+    let tablet_public = tablet.public_key();
+
+    // Pair once so the tablet remembers the original host key.
+    let (host, tablet_session, _) =
+        pair_sessions(original, &tablet, Role::Initiator, Role::Responder);
+    drop(host);
+    drop(tablet_session);
+
+    // A different host key tries to reconnect. The tablet is the responder and
+    // checks the initiator's key against its store.
+    let impostor = LocalKeypair::generate().expect("impostor key");
+    let (server, client) = loopback_pair();
+    let host_thread = thread::spawn(move || {
+        libretab_core::session::reconnect(
+            Box::new(server) as BoxedStream,
+            Role::Initiator,
+            &impostor,
+            Some(&tablet_public),
+            host_hello(),
+        )
+    });
+
+    let error = tablet
+        .reconnect(
+            Box::new(client) as BoxedStream,
+            Role::Responder,
+            Some(&original_public),
+        )
+        .expect_err("a changed host key must be rejected");
+    assert!(
+        matches!(
+            error,
+            libretab_simclient::Error::Core(Error::PeerKeyMismatch)
+        ),
+        "got {error:?}"
+    );
+    // The initiator may finish its side of the handshake before the responder
+    // rejects it; either outcome is correct as long as the session is not used.
+    let _ = host_thread.join().expect("host thread");
+}
+
+/// A loopback stream that can replace the next record length with zero.
+///
+/// `Session` owns its stream, so a test cannot inject a malformed record from
+/// outside. Wrapping the peer's stream lets the handshake run normally and then
+/// corrupt exactly one 2-byte length prefix.
+struct CorruptNextRecord {
+    inner: TcpStream,
+    corrupt: Arc<AtomicBool>,
+}
+
+impl libretab_core::ByteStream for CorruptNextRecord {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.inner, buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if self.corrupt.load(Ordering::SeqCst) && buf.len() == 2 {
+            return std::io::Write::write_all(&mut self.inner, &[0, 0]);
+        }
+        std::io::Write::write_all(&mut self.inner, buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.inner)
+    }
+}
+
+#[test]
+fn recv_frame_rejects_a_zero_length_record() {
+    let tablet = SimTablet::new("sim tablet").expect("tablet");
+    let host_key = LocalKeypair::generate().expect("host key");
+    let (server, client) = loopback_pair();
+    let corrupt = Arc::new(AtomicBool::new(false));
+
+    let host_thread = thread::spawn(move || {
+        libretab_core::session::pair(
+            Box::new(server) as BoxedStream,
+            Role::Responder,
+            &host_key,
+            host_hello(),
+        )
+        .expect("host pairing")
+        .confirm()
+    });
+
+    let tablet_stream = CorruptNextRecord {
+        inner: client,
+        corrupt: Arc::clone(&corrupt),
+    };
+    let mut tablet_session = tablet
+        .pair(Box::new(tablet_stream) as BoxedStream, Role::Initiator)
+        .expect("tablet pairing")
+        .confirm();
+    let mut host_session = host_thread.join().expect("host thread");
+
+    corrupt.store(true, Ordering::SeqCst);
+    tablet_session
+        .send_message(&Message::Ping(Ping {
+            nonce: 1,
+            sent_us: 2,
+        }))
+        .expect("send with corrupted prefix");
+
+    let error = host_session.recv_frame().expect_err("must reject");
+    assert!(
+        matches!(error, Error::InvalidRecordLength(0)),
+        "got {error:?}"
+    );
 }

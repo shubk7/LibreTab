@@ -30,7 +30,9 @@ Keep the corpus out of git (`fuzz/corpus/` is ignored); commit only the targets 
 
 What to cover: pairing success/mismatch/timeout, reconnect and fallback, key revocation, mode list to EDID, back-pressure and frame dropping, channel priority (input is not starved by a keyframe), malformed frames, version mismatch.
 
-Current Tier 1 coverage (`crates/libretab-simclient/tests/tier1.rs`): pairing with matching codes, both Noise roles, reconnect with stored keys, control round-trip, a multi-chunk video frame, pair-over-ADB against a mock ADB server, and sender-queue priority (control and input overtake a video frame). Still to add: mismatch/timeout, revocation, back-pressure/drop behavior over a real slow stream, malformed frames and version-mismatch cases at the session level.
+Current Tier 1 coverage (`crates/libretab-simclient/tests/tier1.rs`): pairing with matching codes, both Noise roles, reconnect with stored keys, control round-trip, a multi-chunk video frame, pair-over-ADB against a mock ADB server, and sender-queue priority (control and input overtake a video frame). Negative cases: a rejected pairing (user drops `PendingPairing`) closes the peer's session, a zero-length record is rejected both during the handshake and after it (injected by wrapping the peer's stream, since `Session` owns its transport), a silent peer surfaces the transport's read timeout instead of blocking forever, and reconnecting with a changed host key fails with `PeerKeyMismatch`. Version mismatch is covered in `libretab-proto` (`noise::tests::rejects_incompatible_protocol_version`) because the `Hello` is checked inside the handshake. Still to add: back-pressure/drop behavior over a real slow stream, and revocation of an already-paired key by the daemon's pairing store (no store exists yet).
+
+Timeouts are the caller's responsibility: `pair`/`reconnect` block on the transport, so the daemon must set a read timeout and bound the whole attempt. The tests set `TcpStream::set_read_timeout` directly.
 
 ### Encoder tests
 

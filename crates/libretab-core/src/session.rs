@@ -54,6 +54,11 @@ pub enum Role {
 /// Dropping the value is the reject path: the peer's key is not returned for
 /// storage.
 ///
+/// This call blocks until the peer answers. The caller owns timeouts and rate
+/// limiting: set a read timeout on the transport (and bound the whole call) so
+/// a silent peer cannot hold the thread forever, and limit attempts before
+/// calling this.
+///
 /// # Errors
 /// Returns an error if the stream fails, the handshake is invalid, or the peer
 /// speaks an incompatible protocol version.
@@ -88,6 +93,9 @@ pub fn pair(
 /// **The responder must otherwise check the returned session's
 /// [`Session::peer_static`] against its pairing store and reject unknown
 /// peers.** `IK` authenticates the key, it does not authorize it.
+///
+/// As with [`pair`], the caller owns timeout and rate limiting; the transport
+/// should have a read timeout so an unresponsive peer cannot block forever.
 ///
 /// # Errors
 /// Returns an error if the stream fails, the peer is unknown to the initiator
