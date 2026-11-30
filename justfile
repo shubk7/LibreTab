@@ -46,9 +46,18 @@ sim:
 android:
     cd android && ./gradlew assembleDebug
 
+# Parser fuzz targets (needs nightly and cargo-fuzz). Example: just fuzz framing
+fuzz target="framing" *args:
+    cargo +nightly fuzz run {{ target }} {{ args }}
+
+# Short fuzz smoke run used by `just ci`
+fuzz-smoke:
+    cargo +nightly fuzz run framing -- -max_total_time=10
+    cargo +nightly fuzz run messages -- -max_total_time=10
+
 # Everything CI runs. Run this before pushing.
-ci: lint test sim
-    # TODO: Android unit tests and lint, Windows driver build check, parser fuzz smoke run
+ci: lint test sim fuzz-smoke
+    # TODO: Android unit tests and lint, Windows driver build check
 
 # Real-hardware benchmarks (see docs/TESTING.md, tier 3)
 bench:

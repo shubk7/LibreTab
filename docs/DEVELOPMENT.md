@@ -39,6 +39,8 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just lint` | `fmt --check`, clippy (`-D warnings`), `cargo deny check` (+ Kotlin lint later) |
 | `just test` | Unit tests (`cargo nextest`) |
 | `just sim` | Integration tests against the simulated tablet |
+| `just fuzz <target>` | Run a parser fuzz target (needs nightly; `framing` by default) |
+| `just fuzz-smoke` | Short fuzz run of every target; part of `just ci` |
 | `just android` | Build the Android app (debug) |
 | `just ci` | Everything CI runs. Run before every push |
 | `just bench` | Real-hardware benchmarks (stub for now) |

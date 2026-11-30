@@ -6,11 +6,21 @@
 - **VMs check that things work, not how fast they work.** Performance, latency and hardware encoding are measured only on real hardware.
 - Tests are deterministic and return machine-readable results so people and agents can act on them.
 
+## Fuzzing
+
+`fuzz/` holds [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets for the code that parses peer-controlled bytes: `framing` (chunk parsing and reassembly) and `messages` (postcard decoding and validation). Fuzzing needs nightly and `cargo-fuzz`; `just fuzz-smoke` runs each target briefly and is part of `just ci`, while the CI workflow gives each target 30 seconds. Reproduce a crash with the artifact path that libFuzzer prints:
+
+```
+just fuzz framing fuzz/artifacts/framing/crash-<hash>
+```
+
+Keep the corpus out of git (`fuzz/corpus/` is ignored); commit only the targets and `fuzz/Cargo.lock`.
+
 ## Tiers
 
 | Tier | What | Where | Command |
 |---|---|---|---|
-| 0 | Unit tests, property tests, protocol fuzz targets | Host, no hardware | `just test` |
+| 0 | Unit tests, property tests, protocol fuzz targets | Host, no hardware | `just test`, `just fuzz-smoke` |
 | 1 | Integration against the **simulated tablet** (`libretab-simclient`) | Host, headless | `just sim` |
 | 2 | VM suites: driver loads, monitor appears, modes enumerate, install/uninstall, compositor sees output | libvirt/QEMU VMs | `just vm-test <vm> <suite>` |
 | 3 | Real hardware: latency, hardware encoders, pen/touch feel, thermal/power | Dev laptop + Tab S6 Lite | manual + `just bench` |

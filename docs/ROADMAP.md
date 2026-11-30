@@ -102,7 +102,7 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 | R-004 | Encoding | FFmpeg encoder wrappers may not expose the low-latency controls we need (reference invalidation, intra refresh, slice output) | Spike S2 | open |
 | R-005 | Android | Real `MediaCodec` low-latency decode time and codec capabilities on the Tab S6 Lite | Spike S3 | open |
 | R-006 | Input | Exact S Pen fields (pressure, tilt, hover, buttons) and mapping of a uinput device to the virtual output on KWin | Spike S6 | open |
-| R-007 | Protocol | Noise message size limit (65535) vs frame chunking and priority behavior; future datagram nonce handling | Protocol v0 implementation + fuzzing | open (chunking implemented and tested; priority scheduler and fuzzing pending) |
+| R-007 | Protocol | Noise message size limit (65535) vs frame chunking and priority behavior; future datagram nonce handling | Protocol v0 implementation + fuzzing | open (chunking and fuzz targets implemented; priority scheduler and longer fuzz runs pending) |
 | R-008 | Testing | evdi inside a Linux VM may not work with virtual GPUs; Windows VM + Android emulator + builds on 16 GB RAM | Early VM harness trial | open |
 | R-009 | Display | Tab S6 Lite is likely 60 Hz only; high-refresh behavior cannot be validated without another device | Acquire or borrow a second tablet | open |
 | R-010 | Linux UX | Stock GNOME has no tray; touch-to-output mapping differs per compositor | Later compositor work | open |

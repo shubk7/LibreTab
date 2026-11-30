@@ -1,0 +1,32 @@
+[package]
+name = "libretab-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.85"
+
+# cargo-fuzz expects the fuzz crate to be its own workspace so that the pinned
+# host toolchain and the nightly fuzz toolchain do not fight over the root lock.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+libretab-proto = { path = "../crates/libretab-proto" }
+
+# Keep fuzz targets out of `cargo test` and docs.
+[[bin]]
+name = "framing"
+path = "fuzz_targets/framing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages"
+path = "fuzz_targets/messages.rs"
+test = false
+doc = false
+bench = false
