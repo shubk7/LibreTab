@@ -46,14 +46,16 @@ sim:
 android:
     cd android && ./gradlew assembleDebug
 
-# Parser fuzz targets (needs nightly and cargo-fuzz). Example: just fuzz framing
+# Parser fuzz targets (needs nightly and cargo-fuzz). Example: just fuzz framing.
+# The gnu target avoids cargo-fuzz's musl default, whose static libc conflicts
+# with AddressSanitizer (the same reason CI pins it).
 fuzz target="framing" *args:
-    cargo +nightly fuzz run {{ target }} {{ args }}
+    cargo +nightly fuzz run --target x86_64-unknown-linux-gnu {{ target }} {{ args }}
 
 # Short fuzz smoke run used by `just ci`
 fuzz-smoke:
-    cargo +nightly fuzz run framing -- -max_total_time=10
-    cargo +nightly fuzz run messages -- -max_total_time=10
+    cargo +nightly fuzz run --target x86_64-unknown-linux-gnu framing -- -max_total_time=10
+    cargo +nightly fuzz run --target x86_64-unknown-linux-gnu messages -- -max_total_time=10
 
 # Everything CI runs. Run this before pushing.
 ci: lint test sim fuzz-smoke
