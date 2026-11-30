@@ -74,17 +74,19 @@ jobs:
 
       # The repo pins stable in rust-toolchain.toml, which overrides the default
       # toolchain; ask for nightly explicitly so `-Zsanitizer` is accepted.
+      # Use the gnu target: cargo-fuzz's musl default is incompatible with
+      # AddressSanitizer's statically linked libc on the runner.
       - name: Build fuzz targets
         working-directory: fuzz
-        run: cargo +nightly fuzz build
+        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
 
       - name: Fuzz framing (30s)
         working-directory: fuzz
-        run: cargo +nightly fuzz run framing -- -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu framing -- -max_total_time=30
 
       - name: Fuzz messages (30s)
         working-directory: fuzz
-        run: cargo +nightly fuzz run messages -- -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu messages -- -max_total_time=30
 
   # TODO: Android build, ktlint, detekt and unit tests once android/ exists.
   # TODO: Windows driver build check once driver/windows/ exists.
