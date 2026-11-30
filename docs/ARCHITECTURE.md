@@ -83,7 +83,7 @@ Kotlin, Compose for settings and the stream deck editor. Video via `SurfaceView`
 
 ## Cross-cutting rules
 
-- Back-pressure: bounded queues; video drops oldest; control and input are never starved (channel priorities).
+- Back-pressure: bounded queues (`libretab-core::OutgoingQueue`); video drops oldest; control and input are never starved (channel priorities).
 - Every stage records timestamps so glass-to-glass latency can be measured and traced.
 - Clocks: do not assume synchronized clocks between host and tablet. Use round-trip measurement.
 - Errors from the OS layer are surfaced to clients as typed errors, never swallowed.

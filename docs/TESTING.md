@@ -30,7 +30,7 @@ Keep the corpus out of git (`fuzz/corpus/` is ignored); commit only the targets 
 
 What to cover: pairing success/mismatch/timeout, reconnect and fallback, key revocation, mode list to EDID, back-pressure and frame dropping, channel priority (input is not starved by a keyframe), malformed frames, version mismatch.
 
-Current Tier 1 coverage (`crates/libretab-simclient/tests/tier1.rs`): pairing with matching codes, both Noise roles, reconnect with stored keys, control round-trip, a multi-chunk video frame, and pair-over-ADB against a mock ADB server. Still to add: mismatch/timeout, revocation, back-pressure, channel priority, malformed frames and version-mismatch cases at the session level.
+Current Tier 1 coverage (`crates/libretab-simclient/tests/tier1.rs`): pairing with matching codes, both Noise roles, reconnect with stored keys, control round-trip, a multi-chunk video frame, pair-over-ADB against a mock ADB server, and sender-queue priority (control and input overtake a video frame). Still to add: mismatch/timeout, revocation, back-pressure/drop behavior over a real slow stream, malformed frames and version-mismatch cases at the session level.
 
 ### Tier 2: VM harness
 

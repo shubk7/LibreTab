@@ -27,6 +27,7 @@ use libretab_proto::noise::{
 };
 
 use crate::error::{Error, Result};
+use crate::outbound::{OutgoingQueue, QueuedFrame};
 use crate::transport::BoxedStream;
 
 /// Length of the record length prefix, in bytes.
@@ -267,6 +268,31 @@ impl Session {
     pub fn send_message(&mut self, message: &Message) -> Result<()> {
         let encoded = message.encode()?;
         self.send_frame(Channel::Control, FrameFlags::empty(), 0, &encoded)
+    }
+
+    /// Send one frame that was waiting in an [`OutgoingQueue`].
+    ///
+    /// # Errors
+    /// See [`Session::send_frame`].
+    pub fn send_queued(&mut self, frame: QueuedFrame) -> Result<()> {
+        self.send_frame(frame.channel, frame.flags, frame.pts_us, &frame.payload)
+    }
+
+    /// Send every frame currently queued, highest priority first.
+    ///
+    /// Returns the number of frames sent. A writer thread can call this after
+    /// its queue is filled; it still has to send a `KeyframeRequest` itself
+    /// when [`OutgoingQueue::take_keyframe_request`] reports a drop.
+    ///
+    /// # Errors
+    /// See [`Session::send_frame`].
+    pub fn flush_queue(&mut self, queue: &mut OutgoingQueue) -> Result<usize> {
+        let mut sent = 0;
+        while let Some(frame) = queue.pop() {
+            self.send_queued(frame)?;
+            sent += 1;
+        }
+        Ok(sent)
     }
 
     /// Receive the next completed logical frame, from any channel.

@@ -101,6 +101,8 @@ A scheduler on the sender picks the next chunk by **channel priority**, so a lar
 - Video and camera: if the queue holds more than one frame, drop the oldest non-keyframe and request a keyframe if a reference was lost.
 - Audio: small bounded jitter buffer; drop and resync rather than grow latency.
 
+Implementation (`libretab-core::OutgoingQueue`): per-channel byte limits of 1 MiB for control/input/deck, 4 MiB for each audio channel and 8 MiB for video/camera. Control, input and deck return a "full" error instead of dropping, so a bug that floods them is visible. Video and camera drop the oldest non-keyframe (or the oldest keyframe if every frame is one) and set a flag that makes the writer send `KeyframeRequest`. Audio drops the oldest frame. Verified in `just test` and the Tier 1 queue-priority test.
+
 ## Control messages (sketch)
 
 Serialized with postcard (ADR-0019). The handshake `Hello` payload (version, device name, capabilities) is the first message a peer sends, inside the encrypted handshake. Control messages: `Capabilities` (re-sent when they change), `StartDisplay`, `SetMode`, `KeyframeRequest`, `Ping`/`Pong`, `Stats`, `Goodbye`.

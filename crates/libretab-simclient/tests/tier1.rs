@@ -13,7 +13,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use libretab_core::{ANDROID_ABSTRACT_SERVICE, AdbClient, BoxedStream, Role, Session};
+use libretab_core::{
+    ANDROID_ABSTRACT_SERVICE, AdbClient, BoxedStream, OutgoingQueue, QueuedFrame, Role, Session,
+};
 use libretab_proto::framing::{Channel, FrameFlags};
 use libretab_proto::messages::{
     Capabilities, DisplayMode, Goodbye, GoodbyeReason, Hello, InputCapabilities, MediaCapabilities,
@@ -224,6 +226,70 @@ fn exchanges_control_messages_and_chunked_video() {
 
     let host_session = host_thread.join().expect("host thread");
     assert_eq!(*host_session.peer_static(), tablet_public);
+}
+
+#[test]
+fn sender_queue_puts_control_and_input_before_video() {
+    let tablet = SimTablet::new("sim tablet").expect("tablet");
+    let host_key = LocalKeypair::generate().expect("host key");
+    let (mut host, mut tablet_session, _) =
+        pair_sessions(host_key, &tablet, Role::Initiator, Role::Responder);
+
+    // Push the media frame first: priority must reorder it after control/input.
+    let mut queue = OutgoingQueue::new();
+    queue
+        .push(QueuedFrame::new(
+            Channel::Video,
+            FrameFlags::KEYFRAME,
+            30,
+            vec![0xAA; 32],
+        ))
+        .expect("queue video");
+    queue
+        .push(QueuedFrame::new(
+            Channel::Input,
+            FrameFlags::empty(),
+            20,
+            vec![0xBB; 8],
+        ))
+        .expect("queue input");
+    let ping = Message::Ping(Ping {
+        nonce: 7,
+        sent_us: 10,
+    })
+    .encode()
+    .expect("encode ping");
+    queue
+        .push(QueuedFrame::new(
+            Channel::Control,
+            FrameFlags::empty(),
+            0,
+            ping,
+        ))
+        .expect("queue control");
+
+    assert_eq!(host.flush_queue(&mut queue).expect("flush"), 3);
+
+    let control = tablet_session.recv_frame().expect("control frame");
+    assert_eq!(control.channel, Channel::Control);
+    assert!(matches!(
+        Message::decode(&control.payload).expect("control message"),
+        Message::Ping(Ping {
+            nonce: 7,
+            sent_us: 10
+        })
+    ));
+
+    let input = tablet_session.recv_frame().expect("input frame");
+    assert_eq!(input.channel, Channel::Input);
+    assert_eq!(input.pts_us, 20);
+    assert_eq!(input.payload, vec![0xBB; 8]);
+
+    let video = tablet_session.recv_frame().expect("video frame");
+    assert_eq!(video.channel, Channel::Video);
+    assert!(video.is_keyframe());
+    assert_eq!(video.pts_us, 30);
+    assert_eq!(video.payload, vec![0xAA; 32]);
 }
 
 #[test]
