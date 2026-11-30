@@ -11,10 +11,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adb;
 pub mod error;
 pub mod session;
 pub mod transport;
 
+pub use adb::{ANDROID_ABSTRACT_SERVICE, AdbClient, AdbDevice, AdbDeviceState};
 pub use error::{Error, Result};
 pub use session::{PendingPairing, Role, Session};
 pub use transport::{BoxedStream, ByteStream};

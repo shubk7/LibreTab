@@ -26,7 +26,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 
 - [~] Workspace, CI, `justfile`, `libretab-simclient`
 - [x] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
-- [ ] `ADB` transport
+- [~] `ADB` transport (server-protocol client, device listing and app-socket open; tested against a mock ADB server, real tablet pending)
 - [ ] `DisplayBackend` with evdi; EDID from tablet mode list
 - [ ] FFmpeg encoder (H.264), dirty-rect skipping
 - [ ] Android app: connect, pair, decode, render

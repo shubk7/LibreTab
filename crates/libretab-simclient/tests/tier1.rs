@@ -8,11 +8,12 @@
 
 #![cfg(feature = "simclient-tests")]
 
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use libretab_core::{BoxedStream, Role, Session};
+use libretab_core::{ANDROID_ABSTRACT_SERVICE, AdbClient, BoxedStream, Role, Session};
 use libretab_proto::framing::{Channel, FrameFlags};
 use libretab_proto::messages::{
     Capabilities, DisplayMode, Goodbye, GoodbyeReason, Hello, InputCapabilities, MediaCapabilities,
@@ -316,4 +317,83 @@ fn either_side_can_be_the_noise_initiator() {
 
     let host_session = host_thread.join().expect("host thread");
     assert_eq!(*host_session.peer_static(), tablet.public_key());
+}
+
+/// Read one length-prefixed ADB request (`%04x` length + bytes).
+fn read_adb_request(stream: &mut TcpStream) -> String {
+    let mut prefix = [0u8; 4];
+    stream.read_exact(&mut prefix).expect("adb length prefix");
+    let text = std::str::from_utf8(&prefix).expect("hex prefix");
+    let len = usize::from_str_radix(text, 16).expect("hex length");
+    let mut payload = vec![0u8; len];
+    stream.read_exact(&mut payload).expect("adb request");
+    String::from_utf8(payload).expect("utf-8 request")
+}
+
+#[test]
+fn adb_transport_opens_the_app_socket_and_pairs() {
+    let tablet = SimTablet::new("sim tablet over adb").expect("tablet");
+    let tablet_public = tablet.public_key();
+    let host_key = LocalKeypair::generate().expect("host key");
+    let host_public = host_key.public_key();
+
+    // Stand up a mock ADB server on loopback. After the two control exchanges
+    // it becomes the tablet's end of the session.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let adb_address = listener.local_addr().expect("addr");
+    let tablet_thread = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        assert_eq!(read_adb_request(&mut stream), "host:transport:SERIAL");
+        stream.write_all(b"OKAY").expect("okay");
+
+        assert_eq!(read_adb_request(&mut stream), ANDROID_ABSTRACT_SERVICE);
+        stream.write_all(b"OKAY").expect("okay");
+
+        stream
+            .set_read_timeout(Some(TIMEOUT))
+            .expect("read timeout");
+        stream
+            .set_write_timeout(Some(TIMEOUT))
+            .expect("write timeout");
+        stream.set_nodelay(true).expect("no delay");
+
+        let pending = tablet
+            .pair(Box::new(stream) as BoxedStream, Role::Initiator)
+            .expect("tablet pairing");
+        let sas = pending.sas();
+        let peer = *pending.peer_static();
+        (pending, sas, peer)
+    });
+
+    let host_stream = AdbClient::new(adb_address)
+        .open("SERIAL")
+        .expect("open app socket");
+    let host_pending = libretab_core::session::pair(
+        Box::new(host_stream) as BoxedStream,
+        Role::Responder,
+        &host_key,
+        host_hello(),
+    )
+    .expect("host pairing");
+
+    let (tablet_pending, tablet_sas, host_peer) = tablet_thread.join().expect("tablet thread");
+    assert_eq!(host_pending.sas(), tablet_sas, "codes must match");
+    assert_eq!(host_peer, host_public, "tablet learned the host key");
+    assert_eq!(*host_pending.peer_static(), tablet_public);
+
+    let mut host_session = host_pending.confirm();
+    let mut tablet_session = tablet_pending.confirm();
+    host_session
+        .send_message(&Message::Ping(Ping {
+            nonce: 1,
+            sent_us: 2,
+        }))
+        .expect("ping");
+    match tablet_session.recv_message().expect("ping") {
+        Message::Ping(Ping { nonce, sent_us }) => {
+            assert_eq!(nonce, 1);
+            assert_eq!(sent_us, 2);
+        }
+        other => panic!("expected ping, got {other:?}"),
+    }
 }

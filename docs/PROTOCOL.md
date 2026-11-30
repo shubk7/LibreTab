@@ -24,7 +24,7 @@ Each transport provides an ordered reliable byte stream. The Noise **initiator i
 
 | Transport | Notes |
 |---|---|
-| ADB | Host uses `adb forward` to reach a listening socket in the Android app. Requires developer options, so this is the first dev transport but not the best UX. |
+| ADB | The host speaks the ADB server protocol (`127.0.0.1:5037`, overridable with `ADB_SERVER_SOCKET`) to select the device and open the Android app's abstract socket `localabstract:libretab`. No `adb forward` child process or port allocation is needed. Requires developer options, so this is the first dev transport but not the best UX. |
 | AOA | Host acts as USB accessory host. No developer options needed. |
 | USB tethering | Plain TCP over the tethered interface. |
 | Wi-Fi | TCP on the local network; tablet finds the host via mDNS (verify). A UDP datagram path for video/audio is a future addition. |

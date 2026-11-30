@@ -15,6 +15,10 @@ pub enum Error {
     #[error("protocol error: {0}")]
     Proto(#[from] libretab_proto::Error),
 
+    /// The ADB server protocol failed.
+    #[error("adb error: {0}")]
+    Adb(#[from] crate::adb::AdbError),
+
     /// The peer closed the stream.
     #[error("peer closed the connection")]
     Closed,
