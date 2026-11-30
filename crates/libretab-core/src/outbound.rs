@@ -210,7 +210,9 @@ impl OutgoingQueue {
 
         self.channels[slot].push(frame);
         self.dropped[slot] += dropped as u64;
-        self.note_drop(channel_id);
+        if dropped > 0 {
+            self.note_drop(channel_id);
+        }
 
         if dropped == 0 {
             Ok(PushOutcome::Queued)
@@ -421,6 +423,22 @@ mod tests {
             .map(|frame| frame.pts_us)
             .collect();
         assert_eq!(timestamps, [1, 3], "keyframe and newest delta remain");
+    }
+
+    #[test]
+    fn no_keyframe_request_when_nothing_was_dropped() {
+        let mut queue = OutgoingQueue::new();
+        assert_eq!(
+            queue.push(keyframe(Channel::Video, 1, 64)).expect("push"),
+            PushOutcome::Queued
+        );
+        assert!(!queue.take_keyframe_request());
+
+        assert_eq!(
+            queue.push(frame(Channel::Camera, 2, 64)).expect("push"),
+            PushOutcome::Queued
+        );
+        assert!(!queue.take_keyframe_request());
     }
 
     #[test]

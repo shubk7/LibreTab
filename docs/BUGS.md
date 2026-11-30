@@ -19,11 +19,23 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 
 | ID | Status | Area | Platform | Summary | Fix |
 |---|---|---|---|---|---|
-| _none yet_ | | | | | |
+| B-001 | fixed | transport | all | `OutgoingQueue::push` requested a keyframe on every video/camera frame even when nothing was dropped | `fix(core): only request keyframe when OutgoingQueue drops a frame` |
 
 ## Entries
 
-_No bugs recorded yet._
+### B-001: OutgoingQueue::push requested a keyframe on every video/camera frame
+- Status: fixed
+- Area: transport
+- Platform: all
+- Found: 2026-11-30, commit `4ad7c67`, by test (`pipeline::tests::skips_unchanged_frames_and_handles_mode_switches`)
+- Steps to reproduce: Push a single `Channel::Video` or `Channel::Camera` frame into an empty `OutgoingQueue`, then call `take_keyframe_request()`.
+- Expected: `take_keyframe_request()` returns `false` because no frame was dropped.
+- Actual: `take_keyframe_request()` returned `true` on every video/camera push, forcing an IDR keyframe on every frame and defeating dirty-rect skipping in `DisplayPipeline`.
+- Evidence: `pipeline::tests::skips_unchanged_frames_and_handles_mode_switches` failed on step 2 (`Encoded` instead of `SkippedUnchanged`) because `force_keyframe` was re-armed after step 1.
+- Root cause: `OutgoingQueue::push` in `crates/libretab-core/src/outbound.rs` called `self.note_drop(channel_id)` unconditionally after pushing instead of guarding it with `if dropped > 0`.
+- Fix: `fix(core): only request keyframe when OutgoingQueue drops a frame` (hash added in next commit), 2026-11-30
+- Regression test: `crates/libretab-core/src/outbound.rs` (`outbound::tests::no_keyframe_request_when_nothing_was_dropped`)
+- Notes: Earlier queue tests only called `take_keyframe_request()` after causing an overflow drop.
 
 ## Entry template
 
