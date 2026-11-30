@@ -11,7 +11,7 @@ Legend: `[ ]` not started, `[~]` in progress, `[x]` done.
 Goal: remove the biggest unknowns before building on them. Each spike is time-boxed, lives in `spikes/`, and ends with a written result in DECISIONS.md and the "Known risks" table below.
 
 - [ ] **S1 evdi on the dev laptop (KDE Wayland):** create an output with a custom EDID, see all modes in KDE display settings, capture frames, check behavior with Intel + Nvidia hybrid graphics, measure CPU cost at 1080p60 and at the tablet's native resolution.
-- [ ] **S2 FFmpeg low-latency encode:** test pattern to H.264 via NVENC, VAAPI and software. Measure encode time per frame and bitstream behavior (no B-frames, IDR on demand, intra-refresh).
+- [~] **S2 FFmpeg low-latency encode:** test pattern to H.264 via NVENC, VAAPI and software. (`spikes/s2-ffmpeg-encode/` verified all three paths at 2000x1200@60 with no B-frames, a 2-second IDR interval and ~2-4.6 ms/frame encode time; intra-refresh, real desktop content and glass-to-glass measurement remain.)
 - [ ] **S3 Android decode:** receive H.264 over an ADB forward and decode with `MediaCodec` low-latency to a `SurfaceView`. Measure decode time. Query real codec capabilities on the Tab S6 Lite.
 - [ ] **S4 IddCx in a VM:** build Microsoft's sample/existing IDD driver, install with test signing, create a monitor with a custom mode list.
 - [~] **S5 Noise + shared core:** `snow` XX/IK in `libretab-proto`, exposed to Kotlin through UniFFI with `cargo-ndk`; numeric code displayed on both sides. Rust side implemented and tested against the simulated tablet; UniFFI and the Android UI remain.
@@ -99,7 +99,7 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 | R-001 | Linux display | evdi performance or stability on hybrid Intel + Nvidia graphics under KDE Wayland; system-memory copy cost at high resolution/refresh | Spike S1 | open |
 | R-002 | Linux packaging | evdi and v4l2loopback are DKMS modules: Secure Boot signing, breakage on new kernels, no Flatpak | Packaging work after M1 | open |
 | R-003 | Windows | Driver signing: a public release with a signed driver needs attestation signing (EV certificate); test signing needs Secure Boot off | Decide funding/sponsorship before the first public release | open |
-| R-004 | Encoding | FFmpeg encoder wrappers may not expose the low-latency controls we need (reference invalidation, intra refresh, slice output) | Spike S2 | open |
+| R-004 | Encoding | FFmpeg encoder wrappers may not expose the low-latency controls we need (reference invalidation, intra refresh, slice output) | Spike S2 | open (NVENC/VAAPI/libx264 all produce no-B-frame low-latency streams; intra-refresh and real-content quality still to verify) |
 | R-005 | Android | Real `MediaCodec` low-latency decode time and codec capabilities on the Tab S6 Lite | Spike S3 | open |
 | R-006 | Input | Exact S Pen fields (pressure, tilt, hover, buttons) and mapping of a uinput device to the virtual output on KWin | Spike S6 | open |
 | R-007 | Protocol | Noise message size limit (65535) vs frame chunking and priority behavior; future datagram nonce handling | Protocol v0 implementation + fuzzing | open (chunking, fuzz targets and the priority/drop queue are implemented; longer fuzz runs and the datagram path are pending) |

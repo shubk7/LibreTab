@@ -111,6 +111,12 @@ Context: PROTOCOL.md specified `code = int(HKDF(h, "libretab-sas-v1")[0..4]) mod
 Decision: `code = LE_u32(HKDF-SHA256(IKM = h, salt = none, info = "libretab-sas-v1")[0..4]) mod 1_000_000`, zero-padded to six digits. `h` is the final 32-byte handshake hash from `snow::HandshakeState::get_handshake_hash()`.
 Consequences: Deterministic and easy to reimplement in a test vector. Changing the hash, the info string or the byte order invalidates every stored pairing expectation and needs a protocol major bump. The code is displayed, not secret, but it is never logged.
 
+## ADR-0021: Encoder order and low-latency H.264 settings
+Status: Accepted (pending real-content verification)
+Context: Spike S2 measured FFmpeg's `h264_nvenc`, `h264_vaapi` and `libx264` on the dev machine at 2000x1200@60. All three met the 16.7 ms frame budget with no B-frames; NVENC was fastest but had a multi-second cold-start outlier when the dGPU was idle.
+Decision: Use FFmpeg behind the `Encoder` trait and probe in this order: `h264_nvenc` (`-preset p1 -tune ll -rc cbr -zerolatency 1 -bf 0 -forced-idr 1`), `h264_vaapi` (`-rc_mode CBR -async_depth 1 -bf 0`), then `libx264` (`-preset ultrafast -tune zerolatency -bf 0`). Force an IDR every two seconds and on request, pre-warm the chosen encoder, and keep the bounded drop-oldest queue in front of it.
+Consequences: Every target machine has a working path, including one with no usable hardware encoder. The NVENC cold-start ramp is hidden behind pre-warming and frame dropping rather than growing latency. Intra-refresh, real-content quality and the glass-to-glass split still need Tier 3 measurements; revisit the order if those favour a different backend.
+
 
 ---
 

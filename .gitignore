@@ -86,6 +86,7 @@ flamegraph.svg
 # Spikes: keep source and README, drop build output
 spikes/**/target/
 spikes/**/build/
+spikes/**/out/
 
 # Editors / OS
 .idea/
