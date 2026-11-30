@@ -1,0 +1,110 @@
+# Roadmap
+
+No dates. Milestones are ordered by dependency and by feature priority.
+
+**Release 1.0 happens when M6 is complete** (milestones M1 to M6). Drawing tablet mode (M7) and the stream deck (M8) come after 1.0.
+
+Legend: `[ ]` not started, `[~]` in progress, `[x]` done.
+
+## M0: Foundations and spikes
+
+Goal: remove the biggest unknowns before building on them. Each spike is time-boxed, lives in `spikes/`, and ends with a written result in DECISIONS.md and the "Known risks" table below.
+
+- [ ] **S1 evdi on the dev laptop (KDE Wayland):** create an output with a custom EDID, see all modes in KDE display settings, capture frames, check behavior with Intel + Nvidia hybrid graphics, measure CPU cost at 1080p60 and at the tablet's native resolution.
+- [ ] **S2 FFmpeg low-latency encode:** test pattern to H.264 via NVENC, VAAPI and software. Measure encode time per frame and bitstream behavior (no B-frames, IDR on demand, intra-refresh).
+- [ ] **S3 Android decode:** receive H.264 over an ADB forward and decode with `MediaCodec` low-latency to a `SurfaceView`. Measure decode time. Query real codec capabilities on the Tab S6 Lite.
+- [ ] **S4 IddCx in a VM:** build Microsoft's sample/existing IDD driver, install with test signing, create a monitor with a custom mode list.
+- [ ] **S5 Noise + shared core:** `snow` XX/IK in `libretab-proto`, exposed to Kotlin through UniFFI with `cargo-ndk`; numeric code displayed on both sides.
+- [ ] **S6 Pen and touch:** record real S Pen `MotionEvent` fields; create a uinput tablet/touch device on KDE; verify output mapping; check Windows pointer injection pen fields.
+
+- [ ] Tooling: `justfile` recipes and scripts for what the spikes need, `.gitignore`, GitHub Actions CI skeleton
+- [ ] VMs, set up when first needed by the runbook in TESTING.md: Windows 11 guest (before S4), KDE Plasma guest (before the first Linux Tier 2 suite), Android emulator (when app tests start)
+
+Exit criteria: each spike answered its question or showed the approach is wrong. If S1 fails badly, evaluate KWin virtual outputs before continuing (ADR-0003).
+
+## M1: Linux display vertical slice (ADB)
+
+- [ ] Workspace, CI, `justfile`, `libretab-simclient`
+- [ ] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
+- [ ] `ADB` transport
+- [ ] `DisplayBackend` with evdi; EDID from tablet mode list
+- [ ] FFmpeg encoder (H.264), dirty-rect skipping
+- [ ] Android app: connect, pair, decode, render
+- [ ] Daemon + CLI (`libretab status/pair/connect`)
+- [ ] First end-to-end measurement of glass-to-glass latency
+
+## M2: Dashboard and background operation (Linux)
+
+- [ ] IPC API between daemon and clients
+- [ ] Slint dashboard: devices, pairing, status, settings
+- [ ] Tray (StatusNotifierItem)
+- [ ] `libretab doctor`
+- [ ] Linux `.tar.gz` bundle (`just dist`) and a GitHub Actions release workflow
+
+## M3: Windows display parity
+
+- [ ] Minimal IddCx C++ driver
+- [ ] Windows `DisplayBackend`
+- [ ] Windows daemon + dashboard + tray
+- [ ] Driver install/uninstall flow (test signing for now)
+- [ ] VM suite for driver install and monitor enumeration
+- [ ] Windows `.zip` bundle with driver install/uninstall scripts
+
+## M4: Input
+
+- [ ] Touch and pen over the input channel
+- [ ] Linux: uinput devices mapped to the virtual output
+- [ ] Windows: pointer injection (touch and pen)
+- [ ] Pressure, tilt, buttons, hover where supported
+
+## M5: Transports
+
+- [ ] AOA
+- [ ] USB tethering
+- [ ] Wi-Fi (mDNS discovery, TCP), then optional UDP datagram path for video/audio
+- [ ] Transport switching and reconnect behavior
+
+## M6: Camera, microphone, speakers (completing this milestone = release 1.0)
+
+- [ ] Linux: v4l2loopback + PipeWire nodes
+- [ ] Windows: Media Foundation virtual camera + virtual audio driver
+- [ ] **Release 1.0:** version bump, GitHub release with the Linux `.tar.gz` and Windows `.zip`, release notes
+
+## M7: Drawing tablet mode (after 1.0)
+
+- [ ] Standalone mode and combined mode
+- [ ] Area mapping, pressure curves, button bindings
+
+## M8: Stream deck (after 1.0)
+
+- [ ] Layout model and editor (Android)
+- [ ] Actions (keys, launch, scripts, media controls)
+- [ ] Quick switch between display and deck
+
+## Later / ideas
+
+- Direct NVENC/VAAPI encoders where FFmpeg limits control
+- HEVC and AV1 support
+- Compositor-native Linux display backends
+- Signed Windows driver
+- Packaging: AUR package, `.deb`, `.rpm`, Windows installer
+- Additional compositors and GNOME testing
+
+## Known risks
+
+Open design risks and unknowns, each answered by a spike or later work. (Actual bugs and their fixes go in [BUGS.md](BUGS.md).) IDs are `R-NNN`, never reused. Status: `open`, or `answered` with a link to the ADR or spike result.
+
+| ID | Area | Risk | How we find out | Status |
+|---|---|---|---|---|
+| R-001 | Linux display | evdi performance or stability on hybrid Intel + Nvidia graphics under KDE Wayland; system-memory copy cost at high resolution/refresh | Spike S1 | open |
+| R-002 | Linux packaging | evdi and v4l2loopback are DKMS modules: Secure Boot signing, breakage on new kernels, no Flatpak | Packaging work after M1 | open |
+| R-003 | Windows | Driver signing: a public release with a signed driver needs attestation signing (EV certificate); test signing needs Secure Boot off | Decide funding/sponsorship before the first public release | open |
+| R-004 | Encoding | FFmpeg encoder wrappers may not expose the low-latency controls we need (reference invalidation, intra refresh, slice output) | Spike S2 | open |
+| R-005 | Android | Real `MediaCodec` low-latency decode time and codec capabilities on the Tab S6 Lite | Spike S3 | open |
+| R-006 | Input | Exact S Pen fields (pressure, tilt, hover, buttons) and mapping of a uinput device to the virtual output on KWin | Spike S6 | open |
+| R-007 | Protocol | Noise message size limit (65535) vs frame chunking and priority behavior; future datagram nonce handling | Protocol v0 implementation + fuzzing | open |
+| R-008 | Testing | evdi inside a Linux VM may not work with virtual GPUs; Windows VM + Android emulator + builds on 16 GB RAM | Early VM harness trial | open |
+| R-009 | Display | Tab S6 Lite is likely 60 Hz only; high-refresh behavior cannot be validated without another device | Acquire or borrow a second tablet | open |
+| R-010 | Linux UX | Stock GNOME has no tray; touch-to-output mapping differs per compositor | Later compositor work | open |
+| R-011 | Windows | Virtual audio driver base (e.g. SYSVAD) licensing and effort unknown; part of 1.0 (M6) | Research before M6 | open |
+| R-012 | Scope | 1.0 includes both OSes, all four transports, input and camera/mic/speakers: a large surface for one maintainer | Revisit after M3; re-scope through an ADR if needed | open |

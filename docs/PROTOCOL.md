@@ -1,0 +1,128 @@
+# Protocol
+
+Status: draft v0. Anything here marked **(verify)** must be confirmed by a spike before it is relied on. Changes to this file need maintainer sign-off (see AGENTS.md).
+
+## Goals
+
+- One framing protocol over every transport (ADB, AOA, USB tethering, Wi-Fi).
+- Authenticated and encrypted always, including over USB.
+- Low latency: small chunks, channel priorities, drop-oldest for video.
+- Designed so an unreliable datagram path can be added for Wi-Fi without redesign.
+
+## Layers
+
+```
+Transport (ADB forward | AOA bulk | tethering TCP | Wi-Fi TCP)   -> ordered reliable bytes
+Noise session (encrypt/authenticate)                              -> encrypted records
+Framing (channels, chunking, priorities)                          -> logical channels
+Messages (control, input, media, deck)                            -> application data
+```
+
+## Transports
+
+Each transport provides an ordered reliable byte stream. The Noise **initiator is the side that opened the connection**. Either side can be initiator because both store each other's static keys after pairing.
+
+| Transport | Notes |
+|---|---|
+| ADB | Host uses `adb forward` to reach a listening socket in the Android app. Requires developer options, so this is the first dev transport but not the best UX. |
+| AOA | Host acts as USB accessory host. No developer options needed. |
+| USB tethering | Plain TCP over the tethered interface. |
+| Wi-Fi | TCP on the local network; tablet finds the host via mDNS (verify). A UDP datagram path for video/audio is a future addition. |
+
+## Noise
+
+- Protocol names: `Noise_XX_25519_ChaChaPoly_BLAKE2s` for pairing and `Noise_IK_25519_ChaChaPoly_BLAKE2s` for reconnects. Cipher suite may change to AES-GCM if hardware acceleration measurements favor it. Record any change in DECISIONS.md.
+- Library: `snow` (Rust). One implementation, shared with Android through `libretab-proto`.
+- Static keys: one X25519 keypair per device, generated at first run, stored in the platform keystore where possible (Android Keystore wrapping; Linux Secret Service or a file with 0600 permissions; Windows DPAPI). **(verify exact storage choices in the security spike)**
+- Handshake payload (inside the encrypted handshake messages): protocol version, device name, device capabilities (see below).
+
+### First pairing (XX)
+
+1. Both sides run `XX`. Static keys are exchanged and bound into the handshake hash.
+2. Both sides derive a **6-digit code** from the final handshake hash: `code = int(HKDF(h, "libretab-sas-v1")[0..4]) mod 1_000_000`, zero-padded. (Exact derivation to be fixed in the first protocol implementation and documented here.)
+3. Both screens show the code. The user confirms they match, like Bluetooth numeric comparison. Mismatch or timeout aborts and stores nothing.
+4. On confirmation each side stores the peer's static public key and a name.
+5. Pairing attempts are rate-limited, and the tablet shows an explicit "Trust this PC?" prompt.
+
+An active man-in-the-middle ends up with different handshake hashes on each leg, so the codes differ. With 6 digits an attacker has about a 1 in a million chance per attempt, which is why attempts are limited and failures are visible.
+
+### Reconnect (IK) with fallback
+
+- The initiator already knows the responder's static key, so `IK` gives a fast reconnect.
+- If `IK` fails (unknown or revoked peer, key changed), fall back via the Noise `XXfallback` pattern, which leads to the pairing flow with the numeric code. Never silently trust a new key.
+- Unpairing deletes the stored peer key on that side. The other side finds out on its next connect.
+
+### Transport encryption
+
+- Noise transport messages are at most 65535 bytes, so large payloads (video frames) are split into chunks before encryption. This also gives natural interleaving points for priorities.
+- On a reliable ordered stream, Noise's implicit nonce counter is fine.
+- For a future datagram path, packets can arrive out of order or not at all, so it will use **explicit nonces** (snow's stateless transport mode) with its own replay window, and separate keys derived from the session. Do not reuse the stream cipher state for datagrams.
+- Rekey long-lived sessions periodically.
+
+## Framing
+
+Each Noise record carries one frame chunk:
+
+```
+channel   u8     see table
+flags     u8     bit0 = FIRST_CHUNK, bit1 = LAST_CHUNK, bit2 = KEYFRAME, bit3 = DISCARDABLE
+chunk_len u16    payload bytes in this record (<= 65000)
+frame_id  u32    increases per logical frame on this channel
+pts_us    u64    media timestamp on the sender's clock (media channels only; 0 otherwise)
+payload   bytes
+```
+
+All integers little-endian. Unknown flags are ignored; unknown channels close the connection after a log line (do not guess).
+
+A scheduler on the sender picks the next chunk by **channel priority**, so a large keyframe never blocks input or control.
+
+### Channels and priority (highest first)
+
+| ID | Channel | Direction | Notes |
+|---|---|---|---|
+| 0 | control | both | Session setup, capability exchange, mode changes, keyframe requests, ping/pong, disconnect |
+| 1 | input | tablet -> host | Touch, pen (pressure, tilt, hover, buttons), later key events |
+| 2 | audio-out | host -> tablet | PC audio to tablet speakers |
+| 3 | audio-in | tablet -> host | Tablet mic |
+| 4 | video | host -> tablet | Encoded display frames |
+| 5 | camera | tablet -> host | Encoded camera frames |
+| 6 | deck | both | Stream deck layout sync and button events |
+
+### Back-pressure rules
+
+- Control and input are never dropped.
+- Video and camera: if the queue holds more than one frame, drop the oldest non-keyframe and request a keyframe if a reference was lost.
+- Audio: small bounded jitter buffer; drop and resync rather than grow latency.
+
+## Control messages (sketch)
+
+Serialized with a compact schema format (protobuf or postcard; choose in an ADR before the first implementation). Messages: `Hello`, `Capabilities`, `StartDisplay`, `SetMode`, `KeyframeRequest`, `Ping`/`Pong`, `Stats`, `Goodbye`.
+
+### Capabilities (tablet -> host)
+
+- Supported display modes: width, height, refresh rate list. Used to build the EDID so every mode appears in OS settings.
+- Decoders: codecs, profiles, max resolution, low-latency support.
+- Input: touch points, pen support (pressure range, tilt, hover, button count).
+- Sensors/devices: camera list, microphone, speakers.
+- App and protocol version.
+
+### Version negotiation
+
+Protocol major version must match. Minor versions add optional fields. A mismatch shows a clear "update the app/host" message on both sides.
+
+## Input mapping
+
+- Coordinates are normalized to the tablet display (0..65535 or float) and mapped to the virtual output on the host.
+- Pen fields: position, pressure (0..1), tilt x/y, hover distance when available, tool type (pen/eraser), button state. The Android side reads them from `MotionEvent`; the host maps to uinput tablet axes or Windows pen pointer info.
+- The S Pen on the Tab S6 Lite is, as far as we know, EMR based. **(verify exactly which fields it reports in the pen spike.)**
+
+## Latency instrumentation
+
+Every media frame carries `pts_us`. The host also records capture, encode-done and send times; the tablet records receive, decode-done and present times. A `Stats` message reports these aggregated. Clocks are not synchronized: use ping/pong round-trip estimates and, for validation, external measurement (see TESTING.md).
+
+## Security notes
+
+- No unauthenticated mode, not even for development. A dev pairing helper may auto-confirm the numeric code only in a clearly separate test build/flag that is never shipped.
+- Never log key material or pairing codes.
+- Treat all peer-provided data as untrusted: bounds-check lengths, cap frame sizes, fuzz the parser (`cargo fuzz` target for the framing layer).
+- Threat model summary is in SECURITY.md.

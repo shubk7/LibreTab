@@ -1,0 +1,82 @@
+# LibreTab task runner (https://github.com/casey/just). Run `just` to list recipes.
+#
+# This file is maintained by whoever (human or agent) hits a missing or changed step:
+# add or update recipes and scripts in the same commit as the change that needs them,
+# and keep the table in docs/DEVELOPMENT.md in sync. Keep recipes thin; put logic in scripts/.
+# Scripts are invoked through `bash`/`pwsh` so they work even without the executable bit.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# Show all recipes
+default:
+    @just --list --unsorted
+
+# --- setup -----------------------------------------------------------------------
+
+# Check that required/recommended tools are installed (prints install hints)
+check-tools:
+    @bash scripts/check-tools.sh
+
+# --- build, test, lint -------------------------------------------------------------
+
+# Build the whole Rust workspace
+build:
+    cargo build --workspace
+
+# Format all Rust code
+fmt:
+    cargo fmt --all
+
+# Formatting check, clippy (warnings are errors), license/advisory checks
+lint:
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo deny check
+    # TODO: add Kotlin lint once android/ exists: cd android && ./gradlew ktlintCheck detekt
+
+# Unit and property tests
+test:
+    cargo nextest run --workspace
+
+# Integration tests against the simulated tablet (libretab-simclient)
+sim:
+    cargo nextest run --workspace --features simclient-tests
+
+# Build the Android app (debug)
+android:
+    cd android && ./gradlew assembleDebug
+
+# Everything CI runs. Run this before pushing.
+ci: lint test sim
+    # TODO: Android unit tests and lint, Windows driver build check, parser fuzz smoke run
+
+# Real-hardware benchmarks (see docs/TESTING.md, tier 3)
+bench:
+    @echo "TODO: real-hardware benchmarks. Not implemented yet."
+
+# --- packaging (see docs/PLATFORMS.md, "Packaging") ----------------------------------
+
+# Build release bundle(s) into dist/ (Linux: .tar.gz, Windows: .zip)
+dist:
+    @echo "TODO: implement scripts/dist.sh (Linux .tar.gz) and scripts/windows/dist.ps1 (Windows .zip)."
+    @echo "See docs/PLATFORMS.md, Packaging."
+    @exit 1
+
+# --- VM harness (see docs/TESTING.md, tier 2 and the VM setup runbook) -----------------
+# Contract: clean state every run, ONE JSON object on stdout, logs under target/vm-logs/.
+
+# List VMs and their base images
+vm-list:
+    @bash scripts/vm/list.sh
+
+# Run a suite in a clean VM and print one JSON result. Example: just vm-test win11 smoke
+vm-test vm suite:
+    @bash scripts/vm/test.sh {{ vm }} {{ suite }}
+
+# Stop a VM and discard its state
+vm-reset vm:
+    @bash scripts/vm/reset.sh {{ vm }}
+
+# Run one command in a VM and print its output
+vm-shell vm *cmd:
+    @bash scripts/vm/shell.sh {{ vm }} {{ cmd }}

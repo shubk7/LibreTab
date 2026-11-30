@@ -1,0 +1,112 @@
+# Decisions
+
+Architecture decision records (ADRs), newest at the bottom. Keep each entry short.
+
+**Statuses:** Proposed, Accepted, Superseded by ADR-NNNN.
+**To add one:** copy the template at the end, use the next number, and never edit an accepted decision's reasoning. Supersede it with a new ADR instead.
+
+---
+
+## ADR-0001: License is GPL-3.0-only
+Status: Accepted
+Context: The project must be free and open source and stay that way.
+Decision: GPLv3. All dependencies must be GPLv3-compatible (`cargo deny` enforces).
+Consequences: Cannot link proprietary code. Contributors agree their work is GPLv3 (DCO sign-off).
+
+## ADR-0002: Languages: Rust host, Kotlin Android, C++ Windows driver
+Status: Accepted
+Context: Quality and performance matter; the driver ecosystem is C++.
+Decision: Rust for the host and the shared protocol core, Kotlin for the Android app, C++ for the IddCx driver only. As far as we know Rust driver tooling lacks mature IddCx support.
+Consequences: Three toolchains. Keep the driver tiny and put logic in Rust.
+
+## ADR-0003: Linux virtual display via evdi, behind `DisplayBackend`
+Status: Accepted (conditional on spike S1)
+Context: Wayland has no single standard way to create a virtual monitor. evdi avoids compositor-specific code. Downsides: out-of-tree DKMS module, system-memory copy, hybrid-graphics fragility.
+Decision: Use evdi. Hide it behind a `DisplayBackend` trait. A custom EDID carries the tablet's mode list.
+Consequences: Packaging must handle DKMS and Secure Boot. If S1 shows unacceptable performance or instability, add a KWin-native backend.
+
+## ADR-0004: Windows virtual display via IddCx (C++)
+Status: Accepted
+Decision: UMDF IddCx driver, minimal. Unsigned/test-signed for now; signing is an open problem (PLATFORMS.md).
+
+## ADR-0005: Transport: custom framing over reliable streams, datagram path designed in
+Status: Accepted
+Context: Options considered: (A) custom framing over reliable streams, (B) QUIC, (C) A plus an optional later UDP path, (D) WebRTC/RTP/SRT. ADB and AOA are stream transports, which rules out QUIC and UDP-only designs for USB. WebRTC is heavy and a poor fit for USB.
+Decision: Option C. The `Transport` trait exposes streams and optionally datagrams. v1 builds streams only.
+Consequences: Own multiplexer with channel priorities. Wi-Fi may see TCP head-of-line blocking until the UDP path exists.
+
+## ADR-0006: Noise XX for pairing, IK for reconnect, numeric code verification
+Status: Accepted
+Decision: `Noise_XX_25519_ChaChaPoly_BLAKE2s` at pairing with a 6-digit code derived from the handshake hash; `IK` for reconnects with `XXfallback` to re-pair. Library: `snow`. Always on, including over USB.
+Consequences: Noise messages are capped at 65535 bytes, so frames are chunked. A future datagram path needs explicit nonces.
+
+## ADR-0007: Encoding through FFmpeg behind an `Encoder` trait
+Status: Accepted
+Decision: FFmpeg bindings for NVENC, VAAPI, QSV, AMF and software. H.264 first; HEVC optional later; AV1 later. Low-latency settings, no B-frames, on-demand IDR or intra-refresh. Direct encoder APIs only where profiling justifies it.
+
+## ADR-0008: Daemon plus thin clients over IPC
+Status: Accepted
+Decision: `libretabd` owns state and pipelines. CLI and GUI are IPC clients (Unix socket / named pipe). On Windows the daemon runs in the user session, not as a service.
+Consequences: IPC API must be versioned. Headless operation makes CI and VM testing straightforward.
+
+## ADR-0009: GUI toolkit is Slint
+Status: Accepted
+Context: Candidates: Slint, Tauri, egui, iced, Qt, and Rune (anomalyco, a pre-release GPU-rendered Rust UI framework). Consistency across OSes and long-term stability favored Slint (self-rendered, GPLv3 option). Rune was judged too early; Tauri's differing webviews hurt consistency.
+Decision: Slint. The GUI is a thin IPC client, so replacing it later is cheap. Re-evaluate Rune when it stabilizes.
+Consequences: Tray is handled outside Slint with separate crates; stock GNOME lacks tray support.
+
+## ADR-0010: Android: minSdk 30, Compose UI, SurfaceView + MediaCodec
+Status: Accepted
+Decision: minSdk 30 (low-latency decode key), current stable targetSdk. Compose for UI, `SurfaceView` for video, dedicated receive-to-decode thread.
+
+## ADR-0011: Shared Rust core for protocol and crypto
+Status: Accepted
+Decision: `libretab-proto` is used by the host and compiled for Android through UniFFI and `cargo-ndk`. The protocol and Noise code are implemented once.
+Consequences: Android builds need the NDK and Rust toolchain.
+
+## ADR-0012: Latency targets
+Status: Accepted
+Decision: USB, 60 Hz: p50 <= 40 ms, p95 <= 60 ms (stretch 30 ms). Wi-Fi p50 <= 70 ms. Measured on real hardware only.
+Reasoning: At 60 Hz the floor is roughly capture wait (up to ~16 ms), hardware encode (2-5 ms), USB (1-3 ms), decode (3-8 ms) and display vsync (up to ~16 ms).
+
+## ADR-0013: Linux scope is Wayland only, KDE Plasma first
+Status: Accepted
+Decision: No X11. KDE Plasma is the first supported compositor and the dev environment. Other compositors later.
+
+## ADR-0014: Windows 11 only
+Status: Accepted
+Context: The Media Foundation virtual camera API requires Windows 11.
+Decision: Target Windows 11.
+
+## ADR-0015: Release 1.0 is reached when M6 is complete
+Status: Accepted
+Context: Needed a concrete definition of 1.0 for planning.
+Decision: 1.0 = milestones M1 to M6 of ROADMAP.md: display on Linux and Windows, dashboard, input, all four transports (ADB, AOA, USB tethering, Wi-Fi), and camera/mic/speakers. Drawing tablet mode and the stream deck come after 1.0.
+Consequences: Features 4 and 5 are post-1.0 even though they are in the long-term scope. A large surface for one maintainer (R-012); re-scope through a new ADR if needed.
+
+## ADR-0016: Distribution
+Status: Accepted
+Decision: Linux: a `.tar.gz` bundle now; AUR package, then `.deb` and `.rpm` later. Windows: a `.zip` bundle now; a proper installer later. Bundles are built by `just dist` and by GitHub Actions, and attached to GitHub releases. Flatpak is not an option (kernel modules, udev rules).
+Consequences: Linux users install evdi and v4l2loopback from their distro; `libretab doctor` reports what is missing. Windows users run a driver install script with test signing until a signed driver exists.
+
+## ADR-0017: Tooling and workflow
+Status: Accepted
+Decision: `just` is the single entry point for commands. Agent configuration is `AGENTS.md` only, with the default opencode setup (no custom opencode config in the repo). The maintainer and the agent commit and push straight to `main` and use the `gh` CLI; `just ci` must pass before every push and CI is checked afterwards. `.gitignore` is maintained from day one: ignore regenerable files, commit everything needed to reproduce a build. The agent keeps the `justfile`, scripts and `.gitignore` current as needs arise, and asks before every `sudo` command.
+Consequences: No branch protection or review gate on `main`, so CI and `just ci` discipline matter. History on `main` is never rewritten.
+
+## ADR-0018: VM testing approach
+Status: Accepted
+Decision: libvirt/QEMU VMs, used only to check that things work (never for performance). Each run starts from a clean read-only base image using a throwaway overlay, and is driven only through `just vm-*` recipes that return one JSON result. Images and state live outside the repo; the repo holds only the scripts and templates to rebuild them. The maintainer supplies the Windows 11 ISO. The agent sets the VMs up when first needed, following the runbook in TESTING.md.
+Consequences: Fresh state on every run is trivially guaranteed. Initial image builds are slow and need a few privileged steps, each approved by the maintainer.
+
+---
+
+## Template
+
+```
+## ADR-NNNN: Title
+Status: Proposed | Accepted | Superseded by ADR-NNNN
+Context: What forces and facts led here (including alternatives considered).
+Decision: What we will do.
+Consequences: What gets easier, what gets harder, follow-ups.
+```

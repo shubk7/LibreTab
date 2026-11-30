@@ -1,0 +1,105 @@
+# Architecture
+
+Status: proposed. Change it through DECISIONS.md.
+
+## Overview
+
+```
+PC (host)                                              Tablet (Android)
++---------------------------------------+               +------------------------------+
+| libretab (CLI)   libretab-gui (Slint) |  thin clients |  Compose UI (settings, deck) |
+|        \            /                 |               |                              |
+|         IPC (socket / named pipe)     |               |  SurfaceView <- MediaCodec   |
+|              |                        |               |  Camera / Mic / Speaker svc  |
+|        libretabd (daemon)             |               |  Input capture (touch, pen)  |
+|   session | pairing | transports      | <== framed,   |            |                 |
+|   display -> capture -> encode -------|== encrypted ==|-> decode   |                 |
+|   input injection <-------------------|<== Noise =====|-- input events               |
+|   virtual camera / audio              |               | libretab-proto (Rust, UniFFI)|
++---------------------------------------+               +------------------------------+
+        |                |
+   OS display layer   Windows driver (IddCx, C++)
+   (evdi on Linux)
+```
+
+## Process model
+
+- **`libretabd`** is the daemon. It owns devices, sessions, pairing, transports and pipelines.
+- **`libretab`** (CLI) and **`libretab-gui`** (Slint dashboard + tray) are thin clients that talk to the daemon over local IPC (Unix socket on Linux, named pipe on Windows). IPC messages are versioned.
+- On Windows the daemon runs as a normal user-session background app, **not** a service: pointer injection and screen capture need the interactive session.
+- The daemon is headless-capable, which is what makes CI and VM testing possible.
+
+## Components
+
+### Shared core: `libretab-proto`
+Framing, message types, Noise sessions, pairing logic. One Rust crate used by the host and compiled for Android (via UniFFI and `cargo-ndk`) so the security-critical protocol is implemented once.
+
+### Transport (`libretab-core`)
+```rust
+trait Transport {
+    // Ordered, reliable byte stream (ADB forward, AOA bulk, tethering TCP, Wi-Fi TCP).
+    fn stream(&self) -> Box<dyn ByteStream>;
+    // Optional unreliable datagrams (future Wi-Fi UDP path for video/audio).
+    fn datagrams(&self) -> Option<Box<dyn DatagramChannel>>;
+}
+```
+v1 implements only streams. Datagram support is designed in but not built (DECISIONS ADR-0005).
+
+### Display (`libretab-display`)
+```rust
+trait DisplayBackend {
+    fn create_output(&mut self, modes: &[Mode], preferred: Mode) -> Result<OutputId>;
+    fn next_frame(&mut self) -> Result<Frame>;   // includes dirty rects where available
+    fn destroy_output(&mut self, id: OutputId) -> Result<()>;
+}
+```
+- Linux: evdi (`EvdiBackend`). Custom EDID carries the tablet's mode list. Compositor-native backends can be added later if needed (ADR-0003).
+- Windows: IddCx driver, accessed via IOCTLs and shared D3D11 textures.
+
+### Encode (`libretab-encode`)
+`Encoder` trait with an FFmpeg backend (NVENC, VAAPI, QSV, AMF, software). Direct NVENC/VAAPI backends may follow where profiling justifies it. Low-latency configuration: H.264 first, no B-frames, CBR/capped VBR, on-demand IDR or intra-refresh. Encode only when dirty rects say something changed.
+
+### Input (`libretab-input`)
+- Linux: uinput virtual touch and tablet devices (pressure, tilt, tool buttons), mapped to the virtual output (KWin first).
+- Windows: Pointer Injection API (touch and pen).
+
+### Media (`libretab-media`)
+- Linux: v4l2loopback for camera, PipeWire virtual nodes for audio.
+- Windows: Media Foundation virtual camera (Windows 11), virtual audio driver.
+
+### Windows driver (`driver/windows`)
+Minimal C++ IddCx UMDF driver: create monitors, publish EDID modes, pass swap-chain frames to the host. Logic stays in Rust.
+
+### Android app (`android/`)
+Kotlin, Compose for settings and the stream deck editor. Video via `SurfaceView` + `MediaCodec` (`KEY_LOW_LATENCY`). Receive-to-decode on a dedicated thread. Foreground services for camera/mic as required by recent Android versions.
+
+## Data flow: display
+
+1. Tablet connects, pairs (first time) or reconnects, reports its supported modes and codecs.
+2. Daemon builds an EDID from the mode list and creates the virtual output.
+3. OS lays out the display. User picks mode/mirror/extend in OS settings.
+4. Daemon captures frames, encodes, sends chunked encrypted frames on the video channel.
+5. Tablet decodes straight to its Surface. Touch/pen events flow back on the input channel and are injected on the host.
+
+## Cross-cutting rules
+
+- Back-pressure: bounded queues; video drops oldest; control and input are never starved (channel priorities).
+- Every stage records timestamps so glass-to-glass latency can be measured and traced.
+- Clocks: do not assume synchronized clocks between host and tablet. Use round-trip measurement.
+- Errors from the OS layer are surfaced to clients as typed errors, never swallowed.
+
+## Repository layout (proposed)
+
+```
+Cargo.toml                  workspace (Cargo.lock is committed)
+rust-toolchain.toml         pinned toolchain
+crates/                     see AGENTS.md table
+android/                    Gradle project (wrapper committed)
+driver/windows/             C++ IddCx driver
+docs/                       this folder
+scripts/                    helper scripts (bash); scripts/windows/ (PowerShell); scripts/vm/ (VM harness)
+spikes/                     throwaway experiments (never imported by real code)
+.github/workflows/          CI and release workflows
+justfile                    single entry point for commands
+.gitignore, .gitattributes  ignore regenerable files; normalize line endings
+```
