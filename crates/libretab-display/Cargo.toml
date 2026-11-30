@@ -1,0 +1,18 @@
+[package]
+name = "libretab-display"
+description = "LibreTab virtual display backends, EDID generation, and frame capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+libretab-proto.workspace = true
+libretab-encode = { workspace = true, default-features = false }
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

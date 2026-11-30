@@ -14,6 +14,7 @@ authors = ["LibreTab contributors"]
 # Internal crates (`path` dependencies are added per crate).
 libretab-proto = { path = "crates/libretab-proto", version = "0.1.0" }
 libretab-core = { path = "crates/libretab-core", version = "0.1.0" }
+libretab-display = { path = "crates/libretab-display", version = "0.1.0" }
 libretab-encode = { path = "crates/libretab-encode", version = "0.1.0" }
 
 # Error handling and logging.

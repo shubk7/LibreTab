@@ -48,11 +48,14 @@ v1 implements only streams. Datagram support is designed in but not built (DECIS
 ### Display (`libretab-display`)
 ```rust
 trait DisplayBackend {
-    fn create_output(&mut self, modes: &[Mode], preferred: Mode) -> Result<OutputId>;
-    fn next_frame(&mut self) -> Result<Frame>;   // includes dirty rects where available
+    fn create_output(&mut self, name: &str, modes: &[DisplayMode], preferred: DisplayMode) -> Result<OutputId>;
+    fn next_frame(&mut self, id: OutputId, timeout: Duration) -> Result<Option<CapturedFrame<'_>>>;
+    fn active_mode(&self, id: OutputId) -> Result<Option<DisplayMode>>;
     fn destroy_output(&mut self, id: OutputId) -> Result<()>;
 }
 ```
+- Pure-Rust EDID 1.4 builder (`build_edid`) converts the tablet's mode list into Detailed Timing Descriptors (CVT Reduced Blanking) plus Standard Timings and a DisplayID 1.3 Type I extension when needed.
+- `FakeDisplay` generates deterministic moving BGRA frames, dirty rects, timeouts, and mode switches in memory so the host pipeline runs headless in CI.
 - Linux: evdi (`EvdiBackend`). Custom EDID carries the tablet's mode list. Compositor-native backends can be added later if needed (ADR-0003).
 - Windows: IddCx driver, accessed via IOCTLs and shared D3D11 textures.
 

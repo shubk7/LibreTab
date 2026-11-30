@@ -395,6 +395,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libretab-display"
+version = "0.1.0"
+dependencies = [
+ "libretab-encode",
+ "libretab-proto",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "libretab-encode"
 version = "0.1.0"
 dependencies = [

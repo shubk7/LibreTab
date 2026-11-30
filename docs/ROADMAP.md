@@ -27,7 +27,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [~] Workspace, CI, `justfile`, `libretab-simclient`
 - [x] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
 - [~] `ADB` transport (server-protocol client, device listing and app-socket open; tested against a mock ADB server, real tablet pending)
-- [ ] `DisplayBackend` with evdi; EDID from tablet mode list
+- [~] `DisplayBackend` trait, EDID 1.4 builder and `FakeDisplay` implemented and tested; evdi backend pending spike S1
 - [~] FFmpeg encoder (H.264): trait + backend (`h264_nvenc`, `libx264`) implemented and tested; VAAPI hardware frames, AMF/QSV and dirty-rect skipping remain
 - [ ] Android app: connect, pair, decode, render
 - [ ] Daemon + CLI (`libretab status/pair/connect`)
