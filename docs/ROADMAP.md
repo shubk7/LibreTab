@@ -28,7 +28,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [x] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
 - [~] `ADB` transport (server-protocol client, device listing and app-socket open; tested against a mock ADB server, real tablet pending)
 - [~] `DisplayBackend` trait, EDID 1.4 builder and `FakeDisplay` implemented and tested; evdi backend pending spike S1
-- [~] FFmpeg encoder (H.264): trait + backend (`h264_nvenc`, `libx264`) implemented and tested; VAAPI hardware frames, AMF/QSV and dirty-rect skipping remain
+- [~] FFmpeg encoder (H.264) + display pipeline: `Encoder`, `DisplayPipeline` (with dirty-rect skipping) and `h264_nvenc`/`libx264` tested; VAAPI hardware frames and AMF/QSV remain
 - [ ] Android app: connect, pair, decode, render
 - [ ] Daemon + CLI (`libretab status/pair/connect`)
 - [ ] First end-to-end measurement of glass-to-glass latency

@@ -14,11 +14,16 @@
 pub mod adb;
 pub mod error;
 pub mod outbound;
+pub mod pipeline;
 pub mod session;
 pub mod transport;
 
 pub use adb::{ANDROID_ABSTRACT_SERVICE, AdbClient, AdbDevice, AdbDeviceState};
 pub use error::{Error, Result};
 pub use outbound::{OutgoingQueue, PushError, PushOutcome, QueuedFrame};
+pub use pipeline::{
+    DEFAULT_BITRATE_BPS, DEFAULT_KEYFRAME_SECONDS, DisplayPipeline, PipelineConfig, PipelineError,
+    PipelineStats, StepOutcome,
+};
 pub use session::{PendingPairing, Role, Session};
 pub use transport::{BoxedStream, ByteStream};

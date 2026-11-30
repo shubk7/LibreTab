@@ -9,6 +9,8 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+libretab-display.workspace = true
+libretab-encode = { workspace = true, default-features = false }
 libretab-proto.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

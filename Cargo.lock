@@ -389,6 +389,8 @@ name = "libretab-core"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "libretab-display",
+ "libretab-encode",
  "libretab-proto",
  "thiserror",
  "tracing",
