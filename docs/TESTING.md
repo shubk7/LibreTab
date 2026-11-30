@@ -20,7 +20,7 @@ Keep the corpus out of git (`fuzz/corpus/` is ignored); commit only the targets 
 
 | Tier | What | Where | Command |
 |---|---|---|---|
-| 0 | Unit tests, property tests, protocol fuzz targets | Host, no hardware | `just test`, `just fuzz-smoke` |
+| 0 | Unit tests, property tests, protocol fuzz targets, encoder tests | Host, no hardware | `just test`, `just test-encode`, `just fuzz-smoke` |
 | 1 | Integration against the **simulated tablet** (`libretab-simclient`) | Host, headless | `just sim` |
 | 2 | VM suites: driver loads, monitor appears, modes enumerate, install/uninstall, compositor sees output | libvirt/QEMU VMs | `just vm-test <vm> <suite>` |
 | 3 | Real hardware: latency, hardware encoders, pen/touch feel, thermal/power | Dev laptop + Tab S6 Lite | manual + `just bench` |
@@ -31,6 +31,10 @@ Keep the corpus out of git (`fuzz/corpus/` is ignored); commit only the targets 
 What to cover: pairing success/mismatch/timeout, reconnect and fallback, key revocation, mode list to EDID, back-pressure and frame dropping, channel priority (input is not starved by a keyframe), malformed frames, version mismatch.
 
 Current Tier 1 coverage (`crates/libretab-simclient/tests/tier1.rs`): pairing with matching codes, both Noise roles, reconnect with stored keys, control round-trip, a multi-chunk video frame, pair-over-ADB against a mock ADB server, and sender-queue priority (control and input overtake a video frame). Still to add: mismatch/timeout, revocation, back-pressure/drop behavior over a real slow stream, malformed frames and version-mismatch cases at the session level.
+
+### Encoder tests
+
+`libretab-encode` has two groups. Always (`just test`): configuration validation, frame geometry/stride checks, and the BGRA to limited-range BT.709 4:2:0 converter (black/white levels, neutral chroma, primary-colour quadrants, padded source and destination strides). With `--features ffmpeg` (`just test-encode`, and CI): libx264 encode tests check that the first packet is an IDR carrying SPS and PPS in-band, a forced keyframe appears at the requested timestamp, `flush` is idempotent, and a frame with the wrong geometry is rejected. The NVENC test is ignored by default; run it on hardware with `cargo test -p libretab-encode --features ffmpeg nvenc -- --ignored`. Nothing decodes the output yet, so a bitstream that H.264 accepts but Android rejects would not be caught here.
 
 ### Tier 2: VM harness
 

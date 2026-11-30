@@ -38,6 +38,10 @@ lint:
 test:
     cargo nextest run --workspace
 
+# Encoder tests with the FFmpeg backend (needs FFmpeg development headers)
+test-encode:
+    cargo nextest run -p libretab-encode --features ffmpeg
+
 # Integration tests against the simulated tablet (libretab-simclient)
 sim:
     cargo nextest run -p libretab-simclient --features simclient-tests
@@ -58,7 +62,7 @@ fuzz-smoke:
     cargo +nightly fuzz run --target x86_64-unknown-linux-gnu messages -- -max_total_time=10
 
 # Everything CI runs. Run this before pushing.
-ci: lint test sim fuzz-smoke
+ci: lint test test-encode sim fuzz-smoke
     # TODO: Android unit tests and lint, Windows driver build check
 
 # Real-hardware benchmarks (see docs/TESTING.md, tier 3)

@@ -1,0 +1,28 @@
+[package]
+name = "libretab-encode"
+description = "LibreTab host video encoding: Encoder trait and FFmpeg backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# The FFmpeg backend needs FFmpeg development headers at build time. It is off
+# by default so a protocol-only build does not require them; `just lint` and CI
+# enable it. See docs/DEVELOPMENT.md.
+default = []
+ffmpeg = ["dep:ffmpeg-next"]
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+ffmpeg-next = { version = "9.1", optional = true, default-features = false, features = [
+    "codec",
+    "format",
+    "software-scaling",
+] }
+
+[lints]
+workspace = true

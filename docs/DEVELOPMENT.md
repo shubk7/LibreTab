@@ -13,7 +13,7 @@ Everything here is a starting point. Package names are as of writing; verify the
 Install (Arch/CachyOS names, verify):
 
 - Toolchain: `rustup` (stable, plus `clippy`, `rustfmt`), `just`, `git`, `github-cli` (`gh`), `cargo-deny`, `cargo-audit`, `cargo-nextest`, `cargo-fuzz` (needs nightly), `cargo-ndk`. Run `just check-tools` to see what is missing.
-- Media: `ffmpeg` (with NVENC/VAAPI/QSV), `libva`, `libva-utils` (`vainfo`), Nvidia driver, `intel-media-driver`.
+- Media: `ffmpeg` (with NVENC/VAAPI/QSV) plus its development headers (the `ffmpeg` package on Arch; `libavcodec-dev`, `libavformat-dev`, `libavutil-dev` on Debian/Ubuntu), `clang`/`libclang` for bindgen, `libva`, `libva-utils` (`vainfo`), Nvidia driver, `intel-media-driver`. The encoder backend is feature-gated, but `just lint` uses `--all-features`, so it needs the headers.
 - Display/input/media: `evdi-dkms`, `v4l2loopback-dkms`, `pipewire`, `wireplumber`. Check kernel headers match the running kernel.
 - Android: Android Studio or command-line SDK, NDK, `android-tools` (`adb`), JDK 17+.
 - Optional: `qemu`, `libvirt`, `virt-manager`, `edk2-ovmf`, `swtpm` for the VM harness.
@@ -38,6 +38,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just fmt` | Format Rust code |
 | `just lint` | `fmt --check`, clippy (`-D warnings`), `cargo deny check` (+ Kotlin lint later) |
 | `just test` | Unit tests (`cargo nextest`) |
+| `just test-encode` | Encoder tests with the FFmpeg backend (needs FFmpeg development headers) |
 | `just sim` | Integration tests against the simulated tablet |
 | `just fuzz <target>` | Run a parser fuzz target (needs nightly; `framing` by default) |
 | `just fuzz-smoke` | Short fuzz run of every target; part of `just ci` |

@@ -24,6 +24,12 @@ check cargo   required "rustup default stable"
 check ffmpeg  required "sudo pacman -S ffmpeg"
 
 echo "Recommended:"
+# The encoder crate's FFmpeg backend is built by `just lint`/`just test-encode`.
+if pkg-config --exists libavcodec 2>/dev/null; then
+  printf '  ok       %-14s %s\n' "ffmpeg-dev" "$(pkg-config --modversion libavcodec)"
+else
+  printf '  MISSING  %-14s (%s) -> %s\n' "ffmpeg-dev" "optional" "sudo pacman -S ffmpeg (development headers)"
+fi
 check cargo-nextest optional "cargo install cargo-nextest --locked"
 check cargo-deny    optional "cargo install cargo-deny --locked"
 check cargo-audit   optional "cargo install cargo-audit --locked"

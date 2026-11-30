@@ -36,6 +36,15 @@ jobs:
         with:
           tool: cargo-nextest,cargo-deny,cargo-audit
 
+      # `--all-features` builds the FFmpeg encoder backend, so clippy and the
+      # encoder tests need FFmpeg development headers (and libclang for
+      # bindgen). The protocol-only build does not.
+      - name: Install FFmpeg and libclang (encoder backend)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libavcodec-dev libavformat-dev libavutil-dev libclang-dev clang
+
       - name: Formatting
         run: cargo fmt --all -- --check
 
@@ -44,6 +53,11 @@ jobs:
 
       - name: Unit tests
         run: cargo nextest run --workspace
+
+      - name: Encoder tests (FFmpeg backend)
+        run: |
+          cargo nextest run -p libretab-encode --features ffmpeg
+          cargo test -p libretab-encode --features ffmpeg --doc
 
       - name: Tier 1 simulated-tablet tests
         run: cargo nextest run -p libretab-simclient --features simclient-tests

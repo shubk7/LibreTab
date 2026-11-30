@@ -25,6 +25,8 @@ allow = [
     "ISC",
     "MIT",
     "Unicode-3.0",
+    # ffmpeg-next (the safe FFmpeg wrapper behind the `ffmpeg` feature).
+    "WTFPL",
     # The project itself.
     "GPL-3.0-only",
 ]
