@@ -23,6 +23,14 @@ check-tools:
 build:
     cargo build --workspace
 
+# Run the host daemon (fake display until evdi S1)
+daemon *args:
+    cargo run -p libretab-daemon -- {{ args }}
+
+# Run the CLI client against a running daemon
+cli *args:
+    cargo run -p libretab-cli -- {{ args }}
+
 # Format all Rust code
 fmt:
     cargo fmt --all
@@ -34,7 +42,7 @@ lint:
     cargo deny check
     # TODO: add Kotlin lint once android/ exists: cd android && ./gradlew ktlintCheck detekt
 
-# Unit and property tests
+# Unit and integration tests
 test:
     cargo nextest run --workspace
 

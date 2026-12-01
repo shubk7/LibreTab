@@ -118,6 +118,19 @@ Decision: Use FFmpeg behind the `Encoder` trait (`libretab-encode`, `ffmpeg` fea
 Consequences: Every target machine has a working path, including one with no usable hardware encoder. The NVENC cold-start ramp is hidden behind pre-warming and frame dropping rather than growing latency. Adding VAAPI requires a hardware-frame path (possibly a small dedicated FFI wrapper module) and AMF/QSV need Windows hardware before they can join the order. `ffmpeg-next` is WTFPL; linking the system FFmpeg is fine for GPLv3, but a distributed build must use an FFmpeg build whose license (LGPL-2.1+ or GPL-2.0+, and x264's GPL-2.0+) is GPLv3-compatible. Intra-refresh, real-content quality and the glass-to-glass split still need Tier 3 measurements; revisit the order if those favour a different backend.
 
 
+## ADR-0022: Host key and trust store for M1 use 0600 files in a 0700 directory
+Status: Accepted (Secret Service / DPAPI integration deferred to M2/M3)
+Context: `PROTOCOL.md` notes that the host static X25519 keypair should live in the platform keystore where possible (Secret Service on Linux, DPAPI on Windows) or a `0600` file. `libretabd` must also run headless in CI and VMs where no desktop D-Bus Secret Service session is unlocked.
+Decision: For M1, store the host's static X25519 keypair (`host.key`, 64 bytes private || public) and trusted peer list (`peers.bin`, postcard-encoded) in `$XDG_DATA_HOME/libretab` (fallback `$HOME/.local/share/libretab`) on Linux and `%LOCALAPPDATA%\LibreTab` on Windows. Create the directory with `0700` permissions on Unix, write files atomically with `0600` permissions, reject loading a key file whose permissions allow group or world access, and wipe private key buffers in memory with `zeroize`. Add Linux Secret Service and Windows DPAPI wrapping in M2/M3.
+Consequences: Key persistence works identically in interactive desktop sessions, headless daemons, VMs and CI without keyring prompts or extra dependencies. On Linux before M2, access control relies on Unix user file permissions (`0700`/`0600`) rather than a locked session keyring.
+
+## ADR-0023: Local IPC uses versioned postcard envelopes, one request per connection
+
+Status: Accepted
+Context: ADR-0008 requires a versioned IPC API but leaves the wire encoding open. IPC is local and same-user, so it needs clear versioning and bounded allocations more than cross-language compatibility. Pairing is interactive: the daemon returns a 6-digit code, the user compares it, then the client confirms, which must not hold the daemon's accept loop.
+Decision: Encode requests and responses with postcard inside an envelope that starts with a `u16` schema version, framed by a 4-byte little-endian length capped at 1 MiB. Bind a `0600` Unix socket in a `0700` directory. Serve one request per connection and close it. Pairing is two calls (`Pair` then `ConfirmPair`), with the pending `XX` handshake held in daemon state between them. The socket is probed with a connect to distinguish a live daemon from a stale file; the accept loop ignores probe connections that close without a request.
+Consequences: Clients cannot hold a connection open and block other clients. Schema changes are detected with a clear "restart daemon/CLI" error instead of a postcard decode failure. The same envelope and types can back Windows named pipes in M3. A probe leaves one short-lived connection in the daemon's accept queue, which the daemon must tolerate.
+
 ---
 
 ## Template

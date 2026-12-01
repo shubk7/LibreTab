@@ -1,0 +1,19 @@
+[package]
+name = "libretab-cli"
+description = "LibreTab command-line client for libretabd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "libretab"
+path = "src/main.rs"
+
+[dependencies]
+libretab-core.workspace = true
+
+[lints]
+workspace = true

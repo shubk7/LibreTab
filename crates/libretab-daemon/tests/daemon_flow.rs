@@ -1,0 +1,343 @@
+//! End-to-end daemon flow against a simulated tablet and a mock ADB server.
+//!
+//! This exercises the real Noise handshake, framing, FFmpeg encoder, display
+//! pipeline, IPC protocol and trust store together. It is the closest thing to
+//! the M1 Linux vertical slice that CI can run without a tablet or evdi.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use libretab_core::{AdbClient, ConnectionState, IpcClient, IpcRequest, IpcResponse, Session};
+use libretab_daemon::{DaemonConfig, DisplayKind};
+use libretab_proto::framing::Channel;
+use libretab_proto::messages::{DisplayMode, Message, Ping, Pong};
+use libretab_simclient::SimTablet;
+
+const SERIAL: &str = "SERIAL123";
+
+fn temp_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let dir = std::env::temp_dir().join(format!("libretab-daemon-test-{name}-{nanos}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration, what: &str) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if predicate() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn read_request(stream: &mut TcpStream) -> String {
+    let mut prefix = [0u8; 4];
+    stream.read_exact(&mut prefix).expect("adb length prefix");
+    let len = usize::from_str_radix(std::str::from_utf8(&prefix).expect("hex prefix"), 16)
+        .expect("hex length");
+    let mut payload = vec![0u8; len];
+    stream.read_exact(&mut payload).expect("adb request");
+    String::from_utf8(payload).expect("utf-8 request")
+}
+
+fn write_okay(stream: &mut TcpStream) {
+    stream.write_all(b"OKAY").expect("adb OKAY");
+}
+
+fn write_length_prefixed(stream: &mut TcpStream, payload: &[u8]) {
+    stream
+        .write_all(format!("{:04x}", payload.len()).as_bytes())
+        .expect("adb length");
+    stream.write_all(payload).expect("adb payload");
+}
+
+/// Minimal ADB server: answers `host:devices` and hands app sockets to the
+/// simulated tablet over a channel.
+fn start_mock_adb() -> (SocketAddr, mpsc::Receiver<TcpStream>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock adb");
+    let address = listener.local_addr().expect("mock adb address");
+    let (streams_tx, streams_rx) = mpsc::channel();
+
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let streams_tx = streams_tx.clone();
+            thread::spawn(move || handle_adb_connection(&mut stream, &streams_tx));
+        }
+    });
+
+    (address, streams_rx)
+}
+
+fn handle_adb_connection(stream: &mut TcpStream, streams: &mpsc::Sender<TcpStream>) {
+    let request = read_request(stream);
+    if request == "host:devices" {
+        write_okay(stream);
+        write_length_prefixed(stream, format!("{SERIAL}\tdevice\n").as_bytes());
+        return;
+    }
+    if let Some(serial) = request.strip_prefix("host:transport:") {
+        assert_eq!(serial, SERIAL);
+        write_okay(stream);
+        let service = read_request(stream);
+        if service == "localabstract:libretab" {
+            write_okay(stream);
+            let app_socket = stream.try_clone().expect("clone app socket");
+            streams.send(app_socket).expect("hand off app socket");
+        }
+    }
+
+    // Any other request is a bug in the daemon; dropping the connection makes
+    // the ADB client report it.
+}
+
+fn host_public_key(path: &Path) -> [u8; 32] {
+    let bytes = std::fs::read(path).expect("read host.key");
+    assert_eq!(bytes.len(), 64, "host.key must hold private || public");
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&bytes[32..64]);
+    key
+}
+
+fn tablet_mode() -> DisplayMode {
+    DisplayMode {
+        width: 320,
+        height: 240,
+        refresh_mhz: 60_000,
+    }
+}
+
+/// Read until the peer says goodbye or closes. Signals `ready` after the first
+/// Pong and the first video frame, so the test can query status while the
+/// session is still alive.
+fn run_tablet_session(mut session: Session, host_public: &[u8; 32], ready: &mpsc::Sender<()>) {
+    assert_eq!(
+        session.peer_static(),
+        host_public,
+        "tablet must authenticate the host key"
+    );
+    session
+        .send_message(&Message::Ping(Ping {
+            nonce: 0xC0FFEE,
+            sent_us: 1,
+        }))
+        .expect("send ping");
+
+    let mut saw_pong = false;
+    let mut saw_video = false;
+    let mut announced = false;
+    while let Ok(frame) = session.recv_frame() {
+        match frame.channel {
+            Channel::Control => match Message::decode(&frame.payload) {
+                Ok(Message::Pong(Pong { nonce, .. })) => {
+                    assert_eq!(nonce, 0xC0FFEE, "pong must echo the ping nonce");
+                    saw_pong = true;
+                }
+                Ok(Message::Goodbye(_)) => break,
+                Ok(_) => {}
+                Err(err) => panic!("tablet received an invalid control message: {err}"),
+            },
+            Channel::Video => {
+                assert!(!frame.payload.is_empty(), "video packet must not be empty");
+                saw_video = true;
+            }
+            _ => {}
+        }
+        if saw_pong && saw_video && !announced {
+            ready.send(()).expect("signal session ready");
+            announced = true;
+        }
+    }
+}
+
+#[test]
+fn daemon_pairs_streams_reconnects_and_unpairs() {
+    let dir = temp_dir("flow");
+    let data_dir = dir.join("data");
+    let socket_path = dir.join("daemon.sock");
+    let (adb_address, app_streams) = start_mock_adb();
+
+    let config = DaemonConfig {
+        data_dir: data_dir.clone(),
+        socket_path: socket_path.clone(),
+        adb: AdbClient::new(adb_address),
+        display: DisplayKind::Fake,
+    };
+    let daemon = thread::spawn(move || libretab_daemon::run(config).expect("daemon run"));
+
+    wait_for(
+        || socket_path.exists() && data_dir.join("host.key").exists(),
+        Duration::from_secs(10),
+        "daemon socket and host key",
+    );
+    let host_public = host_public_key(&data_dir.join("host.key"));
+
+    let tablet =
+        Arc::new(SimTablet::with_modes("Test Tab", vec![tablet_mode()]).expect("simulated tablet"));
+    let (sas_tx, sas_rx) = mpsc::channel();
+    let (proceed_tx, proceed_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+
+    let tablet_for_thread = Arc::clone(&tablet);
+    let tablet_thread = thread::spawn(move || {
+        // First connection: numeric-comparison pairing.
+        let stream = app_streams
+            .recv_timeout(Duration::from_secs(10))
+            .expect("pairing app socket");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("pairing timeout");
+        let pending = tablet_for_thread
+            .pair(Box::new(stream), libretab_core::Role::Responder)
+            .expect("tablet pair");
+        sas_tx
+            .send(pending.sas().as_string())
+            .expect("send tablet code");
+        proceed_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("user confirmed pairing");
+        let session = pending.confirm();
+        run_tablet_session(session, &host_public, &ready_tx);
+
+        // Second connection: IK reconnect with the stored host key.
+        let stream = app_streams
+            .recv_timeout(Duration::from_secs(10))
+            .expect("reconnect app socket");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("reconnect timeout");
+        let session = tablet_for_thread
+            .reconnect(Box::new(stream), libretab_core::Role::Responder, None)
+            .expect("tablet reconnect");
+        run_tablet_session(session, &host_public, &ready_tx);
+    });
+
+    // Idle status and device discovery before pairing.
+    match call(&socket_path, IpcRequest::Status) {
+        IpcResponse::Status(status) => {
+            assert_eq!(status.state, ConnectionState::Idle);
+            assert!(status.paired_peers.is_empty());
+        }
+        other => panic!("unexpected status response: {other:?}"),
+    }
+    match call(&socket_path, IpcRequest::ListDevices) {
+        IpcResponse::Devices(devices) => {
+            assert_eq!(devices.len(), 1);
+            assert_eq!(devices[0].serial, SERIAL);
+            assert_eq!(devices[0].state, "device");
+            assert!(devices[0].paired_name.is_none());
+        }
+        other => panic!("unexpected devices response: {other:?}"),
+    }
+
+    // Pair: the daemon's code must match the tablet's.
+    let challenge = match call(&socket_path, IpcRequest::Pair { serial: None }) {
+        IpcResponse::PairChallenge(challenge) => challenge,
+        other => panic!("unexpected pair response: {other:?}"),
+    };
+    let tablet_code = sas_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet pairing code");
+    assert_eq!(
+        challenge.code, tablet_code,
+        "both screens must show the same code"
+    );
+    assert_eq!(challenge.device_name, "Test Tab");
+
+    let connected = match call(
+        &socket_path,
+        IpcRequest::ConfirmPair {
+            pairing_id: challenge.pairing_id,
+            accept: true,
+        },
+    ) {
+        IpcResponse::Connected(info) => info,
+        other => panic!("unexpected confirm response: {other:?}"),
+    };
+    proceed_tx.send(()).expect("let tablet confirm");
+    assert_eq!(connected.peer_name, "Test Tab");
+    assert_eq!(connected.transport, format!("adb:{SERIAL}"));
+    assert_eq!(connected.active_mode, tablet_mode());
+
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw pong and video");
+
+    match call(&socket_path, IpcRequest::Status) {
+        IpcResponse::Status(status) => {
+            assert_eq!(status.state, ConnectionState::Connected);
+            assert_eq!(status.paired_peers.len(), 1);
+            assert_eq!(status.paired_peers[0].name, "Test Tab");
+            let stats = status.stats.expect("stats while connected");
+            assert!(stats.frames_encoded > 0, "no frames were encoded");
+        }
+        other => panic!("unexpected status response: {other:?}"),
+    }
+
+    // Disconnect, then reconnect with IK.
+    assert_ok(call(&socket_path, IpcRequest::Disconnect));
+    wait_for(
+        || {
+            matches!(
+                call(&socket_path, IpcRequest::Status),
+                IpcResponse::Status(status) if status.state == ConnectionState::Idle
+            )
+        },
+        Duration::from_secs(10),
+        "idle after disconnect",
+    );
+
+    match call(
+        &socket_path,
+        IpcRequest::Connect {
+            serial: Some(SERIAL.to_owned()),
+        },
+    ) {
+        IpcResponse::Connected(info) => assert_eq!(info.peer_name, "Test Tab"),
+        other => panic!("unexpected reconnect response: {other:?}"),
+    }
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw video after reconnect");
+    assert_ok(call(&socket_path, IpcRequest::Disconnect));
+
+    // Unpair and shut down.
+    assert_ok(call(
+        &socket_path,
+        IpcRequest::Unpair {
+            selector: "Test Tab".to_owned(),
+        },
+    ));
+    match call(&socket_path, IpcRequest::Status) {
+        IpcResponse::Status(status) => assert!(status.paired_peers.is_empty()),
+        other => panic!("unexpected status response: {other:?}"),
+    }
+    assert_ok(call(&socket_path, IpcRequest::Shutdown));
+
+    daemon.join().expect("daemon thread");
+    tablet_thread.join().expect("tablet thread");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn call(socket: &Path, request: IpcRequest) -> IpcResponse {
+    let mut client = IpcClient::connect(socket).expect("connect to daemon");
+    client.call(&request).expect("IPC call")
+}
+
+fn assert_ok(response: IpcResponse) {
+    match response {
+        IpcResponse::Ok { .. } => {}
+        other => panic!("expected Ok, got {other:?}"),
+    }
+}

@@ -13,7 +13,7 @@ Everything here is a starting point. Package names are as of writing; verify the
 Install (Arch/CachyOS names, verify):
 
 - Toolchain: `rustup` (stable, plus `clippy`, `rustfmt`), `just`, `git`, `github-cli` (`gh`), `cargo-deny`, `cargo-audit`, `cargo-nextest`, `cargo-fuzz` (needs nightly), `cargo-ndk`. Run `just check-tools` to see what is missing.
-- Media: `ffmpeg` (with NVENC/VAAPI/QSV) plus its development headers (the `ffmpeg` package on Arch; `libavcodec-dev`, `libavformat-dev`, `libavutil-dev` on Debian/Ubuntu), `clang`/`libclang` for bindgen, `libva`, `libva-utils` (`vainfo`), Nvidia driver, `intel-media-driver`. The encoder backend is feature-gated, but `just lint` uses `--all-features`, so it needs the headers.
+- Media: `ffmpeg` (with NVENC/VAAPI/QSV) plus its development headers (the `ffmpeg` package on Arch; `libavcodec-dev`, `libavformat-dev`, `libavutil-dev` on Debian/Ubuntu), `clang`/`libclang` for bindgen, `libva`, `libva-utils` (`vainfo`), Nvidia driver, `intel-media-driver`. The encoder backend is feature-gated; `just lint` uses `--all-features` and `libretabd` enables it by default, so both need the headers. Build the daemon with `--no-default-features` for a protocol-only binary.
 - Display/input/media: `evdi-dkms`, `v4l2loopback-dkms`, `pipewire`, `wireplumber`. Check kernel headers match the running kernel.
 - Android: Android Studio or command-line SDK, NDK, `android-tools` (`adb`), JDK 17+.
 - Optional: `qemu`, `libvirt`, `virt-manager`, `edk2-ovmf`, `swtpm` for the VM harness.
@@ -35,9 +35,11 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 |---|---|
 | `just check-tools` | Verify required/recommended tools are installed |
 | `just build` | `cargo build --workspace` |
+| `just daemon` | Run `libretabd` (fake display until evdi S1); extra args are passed through |
+| `just cli` | Run the `libretab` CLI; extra args are passed through |
 | `just fmt` | Format Rust code |
 | `just lint` | `fmt --check`, clippy (`-D warnings`), `cargo deny check` (+ Kotlin lint later) |
-| `just test` | Unit tests (`cargo nextest`) |
+| `just test` | Unit and integration tests (`cargo nextest`), including the daemon flow against the simulated tablet |
 | `just test-encode` | Encoder tests with the FFmpeg backend (needs FFmpeg development headers) |
 | `just sim` | Integration tests against the simulated tablet |
 | `just fuzz <target>` | Run a parser fuzz target (needs nightly; `framing` by default) |
@@ -49,6 +51,25 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just vm-list` / `vm-test <vm> <suite>` / `vm-reset <vm>` / `vm-shell <vm> <cmd>` | VM harness (stubs until VMs are set up) |
 
 Keep this table in sync with the `justfile`. Scripts live under `scripts/`.
+
+### Running the daemon and CLI
+
+```
+just daemon                              # starts libretabd (fake display until S1)
+just cli status
+just cli devices
+just cli pair                            # shows the 6-digit code, then asks y/N
+just cli connect
+just cli disconnect
+just cli unpair "Galaxy Tab S6 Lite"
+just cli shutdown
+```
+
+`just` passes trailing arguments through after `--`, for example `just cli -- --socket /tmp/libretab.sock status` or `just daemon -- --data-dir /tmp/libretab-data`.
+
+`libretabd` stores `host.key` and `peers.bin` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
+
+The display backend is `FakeDisplay` until the evdi spike (S1) completes, so `connect` streams generated frames rather than the desktop. The rest of the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code.
 
 ### Setting up `just` and `gh`
 
@@ -73,7 +94,7 @@ Optional shell completions: `just --completions zsh` (or `bash`, `fish`). A `jus
 - `clippy -D warnings`; no `unwrap`/`expect` in non-test code without justification.
 - `unsafe` isolated in small modules, each block with `// SAFETY:`.
 - `thiserror` in libraries, `anyhow` in binaries. `tracing` for logs.
-- Async runtime: `tokio` in the daemon. Keep the capture/encode hot path off general-purpose async tasks where it matters; measure first.
+- Async runtime: none yet. The daemon and session path are synchronous (one IPC request at a time, one reader and one writer thread per session) so the capture/encode hot path stays free of runtime scheduling. Introduce `tokio` only where it removes real complexity, and measure first.
 
 **Kotlin**
 - ktlint + detekt. Coroutines; no work on the main thread beyond UI.

@@ -1,0 +1,36 @@
+[package]
+name = "libretab-daemon"
+description = "LibreTab host daemon (libretabd): pairing, sessions and display streaming"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "libretabd"
+path = "src/main.rs"
+
+[features]
+# The FFmpeg backend needs FFmpeg development headers at build time. The daemon
+# is the product binary, so it is on by default; build with
+# `--no-default-features` for a protocol-only build.
+default = ["ffmpeg"]
+ffmpeg = ["libretab-encode/ffmpeg"]
+
+[dependencies]
+hex.workspace = true
+libretab-core.workspace = true
+libretab-display.workspace = true
+libretab-encode = { workspace = true, default-features = false }
+libretab-proto.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+libretab-simclient.workspace = true
+
+[lints]
+workspace = true

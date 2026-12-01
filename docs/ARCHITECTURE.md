@@ -29,6 +29,18 @@ PC (host)                                              Tablet (Android)
 - On Windows the daemon runs as a normal user-session background app, **not** a service: pointer injection and screen capture need the interactive session.
 - The daemon is headless-capable, which is what makes CI and VM testing possible.
 
+Local IPC lives in `libretab-core::ipc`: postcard envelopes with an explicit schema version, framed by a 4-byte length prefix, over a `0600` Unix socket in a `0700` directory. The daemon handles **one request per connection** and closes it, so a slow or idle client cannot block the single-threaded accept loop. Pairing is two calls: `Pair` returns a `PairChallenge` (device name, fingerprint and 6-digit code) and `ConfirmPair` accepts or rejects it, so the CLI can show the code and wait for the user without holding the daemon.
+
+The host keypair and trusted-peer list live in user-private files (`host.key`, `peers.bin`) with `0600` permissions, written atomically (ADR-0022). Secret Service/DPAPI are deferred until the GUI needs them.
+
+## Daemon (`libretab-daemon`)
+
+`libretabd` opens the trust store and IPC socket, then serves requests. Each streaming session gets two threads: a writer that runs the capture -> encode -> queue pipeline, and a reader that answers `Ping`, handles `KeyframeRequest` and notices `Goodbye`. Both halves share the Noise transport behind a short-lived mutex, so neither holds the cipher lock during blocking socket I/O. `Disconnect` sets a stop flag and shuts the socket down to unblock both threads; the pipeline always destroys its virtual output on the way out.
+
+The Noise handshake runs with a read/write timeout on the ADB socket; the timeout is cleared before the session starts so long video pauses are not mistaken for failures. Pairing failures and rejections set a short cooldown to rate-limit attempts.
+
+The display backend is `FakeDisplay` until the evdi spike (S1) lands. Everything else in the path (ADB, Noise, FFmpeg H.264, dirty-rect skipping, bounded queue, IPC, trust store) is the production code, which is why the daemon integration test can run in CI.
+
 ## Components
 
 ### Shared core: `libretab-proto`

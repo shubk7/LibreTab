@@ -30,12 +30,12 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [~] `DisplayBackend` trait, EDID 1.4 builder and `FakeDisplay` implemented and tested; evdi backend pending spike S1
 - [~] FFmpeg encoder (H.264) + display pipeline: `Encoder`, `DisplayPipeline` (with dirty-rect skipping) and `h264_nvenc`/`libx264` tested; VAAPI hardware frames and AMF/QSV remain
 - [ ] Android app: connect, pair, decode, render
-- [ ] Daemon + CLI (`libretab status/pair/connect`)
+- [x] Daemon + CLI (`libretab status/pair/connect`): trust store (ADR-0022), versioned IPC, ADB pairing/reconnect, session threads and FFmpeg pipeline; display backend is `FakeDisplay` until S1
 - [ ] First end-to-end measurement of glass-to-glass latency
 
 ## M2: Dashboard and background operation (Linux)
 
-- [ ] IPC API between daemon and clients
+- [x] IPC API between daemon and clients (versioned postcard over a Unix socket; Windows named pipe in M3)
 - [ ] Slint dashboard: devices, pairing, status, settings
 - [ ] Tray (StatusNotifierItem)
 - [ ] `libretab doctor`
