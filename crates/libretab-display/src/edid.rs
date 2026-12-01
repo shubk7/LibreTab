@@ -388,14 +388,14 @@ fn encode_dtd(mode: DisplayMode) -> Result<[u8; 18], DisplayError> {
 }
 
 fn encode_standard_timing(mode: DisplayMode) -> Option<[u8; 2]> {
-    if mode.refresh_mhz % 1000 != 0 {
+    if !mode.refresh_mhz.is_multiple_of(1000) {
         return None;
     }
     let refresh_hz = mode.refresh_mhz / 1000;
     if !(60..=123).contains(&refresh_hz) {
         return None;
     }
-    if !(256..=2288).contains(&mode.width) || mode.width % 8 != 0 {
+    if !(256..=2288).contains(&mode.width) || !mode.width.is_multiple_of(8) {
         return None;
     }
 

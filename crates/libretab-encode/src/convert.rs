@@ -42,7 +42,7 @@ pub(crate) fn fill_chroma(
 ) {
     let width = source.width as usize;
     let height = source.height as usize;
-    debug_assert!(width % 2 == 0 && height % 2 == 0);
+    debug_assert!(width.is_multiple_of(2) && height.is_multiple_of(2));
     for row in 0..height / 2 {
         let top = &source.data[row * 2 * source.stride..(row * 2 + 1) * source.stride];
         let bottom = &source.data[(row * 2 + 1) * source.stride..(row * 2 + 2) * source.stride];
