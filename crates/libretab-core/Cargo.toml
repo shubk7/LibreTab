@@ -8,10 +8,19 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# `host` pulls in everything the PC daemon needs (capture pipeline, ADB
+# client, local IPC and the trust store). Android only receives video, so the
+# shared library builds with `default-features = false` and keeps just the
+# protocol session, transport and queue.
+default = ["host"]
+host = ["display"]
+display = ["dep:libretab-display", "dep:libretab-encode"]
+
 [dependencies]
 hex.workspace = true
-libretab-display.workspace = true
-libretab-encode = { workspace = true, default-features = false }
+libretab-display = { workspace = true, optional = true }
+libretab-encode = { workspace = true, default-features = false, optional = true }
 libretab-proto.workspace = true
 postcard.workspace = true
 serde.workspace = true

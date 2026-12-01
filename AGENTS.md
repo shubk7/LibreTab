@@ -24,6 +24,7 @@ Dev machine: CachyOS (KDE Plasma, Wayland) as the primary environment, Windows 1
 | `crates/libretab-media` | Virtual camera and audio | Rust |
 | `crates/libretab-daemon` / `-cli` / `-gui` | `libretabd`, `libretab`, Slint dashboard | Rust |
 | `crates/libretab-simclient` | Simulated tablet for tests | Rust |
+| `crates/libretab-android` | UniFFI bindings exposing the session to the Android app | Rust |
 | `android/` | Tablet app (Compose UI, SurfaceView + MediaCodec) | Kotlin |
 | `driver/windows/` | IddCx UMDF driver, kept minimal | C++ |
 | `scripts/` | Helper scripts (called from the `justfile`) | bash / PowerShell |

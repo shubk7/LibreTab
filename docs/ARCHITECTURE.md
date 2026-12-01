@@ -92,6 +92,10 @@ Minimal C++ IddCx UMDF driver: create monitors, publish EDID modes, pass swap-ch
 ### Android app (`android/`)
 Kotlin, Compose for settings and the stream deck editor. Video via `SurfaceView` + `MediaCodec` (`KEY_LOW_LATENCY`). Receive-to-decode on a dedicated thread. Foreground services for camera/mic as required by recent Android versions.
 
+The protocol is not reimplemented in Kotlin (ADR-0011). `crates/libretab-android` exposes the Rust session through UniFFI (`liblibretab_android.so`, built by `scripts/android/build-rust.sh`, which also generates the Kotlin bindings). The app listens on the abstract socket `localabstract:libretab` with a `LocalServerSocket`, then hands Rust a duplicated descriptor (`ParcelFileDescriptor.dup(...).detachFd()`), so the Noise handshake, framing and message decoding are the same code the daemon uses. `TabletIdentity` persists `identity.key` and `trusted-host.key` (0600) in the app-private directory, and `TabletSession` has independent reader/writer halves so a blocked receive never stalls a `Ping` or `KeyframeRequest`.
+
+`LinkController` owns the accept thread, the pairing flow and the receive thread; `VideoDecoder` owns one `MediaCodec` per surface and drops frames rather than queueing them when the decoder is behind. AGP 9's built-in Kotlin support is used, so the `kotlin-android` plugin is deliberately not applied.
+
 ## Data flow: display
 
 1. Tablet connects, pairs (first time) or reconnects, reports its supported modes and codecs.

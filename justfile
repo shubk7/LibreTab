@@ -40,7 +40,7 @@ lint:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo deny check
-    # TODO: add Kotlin lint once android/ exists: cd android && ./gradlew ktlintCheck detekt
+    # Kotlin lint runs in `just android-test` (it needs the Android SDK/NDK).
 
 # Unit and integration tests
 test:
@@ -58,9 +58,17 @@ sim:
 evdi-test:
     cargo test -p libretab-display --test evdi_module -- --ignored --nocapture
 
-# Build the Android app (debug)
-android:
-    cd android && ./gradlew assembleDebug
+# Build the Rust shared library and generate the Kotlin bindings (default arm64-v8a)
+android-rust *abis:
+    bash scripts/android/build-rust.sh {{ abis }}
+
+# Build the Android debug APK (builds the Rust library and bindings first)
+android: android-rust
+    cd android && ./gradlew :app:assembleDebug
+
+# Kotlin lint and JVM unit tests (needs the Android SDK and NDK)
+android-test: android-rust
+    cd android && ./gradlew :app:ktlintCheck :app:detekt :app:testDebugUnitTest
 
 # Parser fuzz targets (needs nightly and cargo-fuzz). Example: just fuzz framing.
 # The gnu target avoids cargo-fuzz's musl default, whose static libc conflicts
@@ -74,8 +82,8 @@ fuzz-smoke:
     cargo +nightly fuzz run --target x86_64-unknown-linux-gnu messages -- -max_total_time=10
 
 # Everything CI runs. Run this before pushing.
-ci: lint test test-encode sim fuzz-smoke
-    # TODO: Android unit tests and lint, Windows driver build check
+ci: lint test test-encode sim android-test fuzz-smoke
+    # TODO: Windows driver build check
 
 # Real-hardware benchmarks (see docs/TESTING.md, tier 3)
 bench:

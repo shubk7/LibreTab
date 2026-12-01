@@ -14,7 +14,7 @@ Goal: remove the biggest unknowns before building on them. Each spike is time-bo
 - [~] **S2 FFmpeg low-latency encode:** test pattern to H.264 via NVENC, VAAPI and software. (`spikes/s2-ffmpeg-encode/` verified all three paths at 2000x1200@60 with no B-frames, a 2-second IDR interval and ~2-4.6 ms/frame encode time; intra-refresh, real desktop content and glass-to-glass measurement remain.)
 - [ ] **S3 Android decode:** receive H.264 over an ADB forward and decode with `MediaCodec` low-latency to a `SurfaceView`. Measure decode time. Query real codec capabilities on the Tab S6 Lite.
 - [ ] **S4 IddCx in a VM:** build Microsoft's sample/existing IDD driver, install with test signing, create a monitor with a custom mode list.
-- [~] **S5 Noise + shared core:** `snow` XX/IK in `libretab-proto`, exposed to Kotlin through UniFFI with `cargo-ndk`; numeric code displayed on both sides. Rust side implemented and tested against the simulated tablet; UniFFI and the Android UI remain.
+- [x] **S5 Noise + shared core:** `snow` XX/IK in `libretab-proto`, exposed to Kotlin through UniFFI with `cargo-ndk`; numeric code displayed on both sides. `crates/libretab-android` provides the bindings (tested against a simulated host, including IK reconnect and changed-key rejection), `scripts/android/build-rust.sh` builds the `.so` and generates the Kotlin, and `android/` shows the code and decodes video.
 - [ ] **S6 Pen and touch:** record real S Pen `MotionEvent` fields; create a uinput tablet/touch device on KDE; verify output mapping; check Windows pointer injection pen fields.
 
 - [x] Tooling: `justfile` recipes and scripts for what the spikes need, `.gitignore`, GitHub Actions CI skeleton
@@ -29,7 +29,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [~] `ADB` transport (server-protocol client, device listing and app-socket open; tested against a mock ADB server, real tablet pending)
 - [~] `DisplayBackend` trait, EDID 1.4 builder, `FakeDisplay` and `EvdiBackend` implemented; evdi verified on the real desktop (S1 and `just evdi-test`), real-tablet ADB validation still pending
 - [~] FFmpeg encoder (H.264) + display pipeline: `Encoder`, `DisplayPipeline` (with dirty-rect skipping) and `h264_nvenc`/`libx264` tested; VAAPI hardware frames and AMF/QSV remain
-- [ ] Android app: connect, pair, decode, render
+- [~] Android app: `android/` skeleton (Compose UI, SurfaceView + MediaCodec low-latency decode, abstract-socket accept, pairing and reconnect through UniFFI). Builds and lints clean; not yet run on a real tablet
 - [x] Daemon + CLI (`libretab status/pair/connect`): trust store (ADR-0022), versioned IPC, ADB pairing/reconnect, session threads and FFmpeg pipeline; display backend is `FakeDisplay` until S1
 - [ ] First end-to-end measurement of glass-to-glass latency
 

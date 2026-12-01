@@ -16,6 +16,7 @@ pub enum Error {
     Proto(#[from] libretab_proto::Error),
 
     /// The ADB server protocol failed.
+    #[cfg(feature = "host")]
     #[error("adb error: {0}")]
     Adb(#[from] crate::adb::AdbError),
 

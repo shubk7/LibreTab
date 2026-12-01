@@ -43,6 +43,9 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just test-encode` | Encoder tests with the FFmpeg backend (needs FFmpeg development headers) |
 | `just sim` | Integration tests against the simulated tablet |
 | `just evdi-test` | Tier 2: create an evdi output and capture frames on the real desktop (needs the module loaded; not part of CI) |
+| `just android-rust` | Build `liblibretab_android.so` and generate the UniFFI Kotlin bindings (extra ABIs as arguments, e.g. `just android-rust arm64-v8a x86_64`) |
+| `just android` | Build the Android debug APK (runs `android-rust` first) |
+| `just android-test` | Kotlin lint (ktlint, detekt) and JVM unit tests |
 | `just fuzz <target>` | Run a parser fuzz target (needs nightly; `framing` by default) |
 | `just fuzz-smoke` | Short fuzz run of every target; part of `just ci` |
 | `just android` | Build the Android app (debug) |
@@ -93,6 +96,25 @@ just daemon -- --display evdi
 `initial_device_count=1` pre-creates a node, because creating one at runtime needs root (`/sys/devices/evdi/add` is `0600 root:root`); systemd-logind then grants the seat user access to `/dev/dri/cardN`. The packaging decision for this is still open (R-013).
 
 `kscreen-doctor -o` shows the new `DVI-I-1` output with the tablet's modes while a session is connected. Unload with `sudo rmmod evdi` when done.
+
+### Android app
+
+Needs the Android SDK (platform 35, build-tools), an NDK, `cargo-ndk` and the Rust Android targets:
+
+```
+sdkmanager "platforms;android-35" "ndk;28.2.13676358"
+cargo install cargo-ndk --locked
+export ANDROID_HOME=$HOME/Android/Sdk      # or set ANDROID_NDK_HOME directly
+
+just android-rust                          # native lib + generated Kotlin bindings
+just android                               # android/app/build/outputs/apk/debug/app-debug.apk
+just android-test                          # ktlint, detekt, JVM unit tests
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+`android/app/src/main/jniLibs/` and `android/app/src/main/java/uniffi/` are generated and gitignored; regenerate them with `just android-rust` after changing the Rust API. The Gradle wrapper is committed. AGP 9 has built-in Kotlin support, so the build does not apply the `kotlin-android` plugin.
+
+The app listens on `localabstract:libretab`; enable developer options and USB debugging on the tablet, then pair from the host with `just cli pair`.
 
 ### Setting up `just` and `gh`
 

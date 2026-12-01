@@ -1,0 +1,15 @@
+# detekt rules for the LibreTab app. Keep the defaults, with two adjustments:
+# the generated UniFFI bindings are not our code, and a small app does not need
+# a large-class budget.
+build:
+  excludes:
+    - '**/uniffi/**'
+    - '**/build/**'
+complexity:
+  LongMethod:
+    threshold: 90
+  LongParameterList:
+    functionThreshold: 8
+style:
+  MagicNumber:
+    ignoreNumbers: [ '-1', '0', '1', '2', '60', '1000', '2000', '4095', '1000000' ]

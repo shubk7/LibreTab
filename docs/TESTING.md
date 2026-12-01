@@ -20,7 +20,7 @@ Keep the corpus out of git (`fuzz/corpus/` is ignored); commit only the targets 
 
 | Tier | What | Where | Command |
 |---|---|---|---|
-| 0 | Unit tests, property tests, protocol fuzz targets, encoder tests | Host, no hardware | `just test`, `just test-encode`, `just fuzz-smoke` |
+| 0 | Unit tests, property tests, protocol fuzz targets, encoder tests, Android binding tests and JVM unit tests | Host, no hardware | `just test`, `just test-encode`, `just fuzz-smoke`, `just android-test` |
 | 1 | Integration against the **simulated tablet** (`libretab-simclient`) | Host, headless | `just sim` |
 | 2 | VM suites: driver loads, monitor appears, modes enumerate, install/uninstall, compositor sees output | libvirt/QEMU VMs | `just vm-test <vm> <suite>` |
 | 3 | Real hardware: latency, hardware encoders, pen/touch feel, thermal/power | Dev laptop + Tab S6 Lite | manual + `just bench` |

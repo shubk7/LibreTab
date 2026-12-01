@@ -29,6 +29,10 @@ allow = [
     "WTFPL",
     # The project itself.
     "GPL-3.0-only",
+    # UniFFI (the Android bindings). MPL-2.0 is GPLv3-compatible: weak,
+    # file-level copyleft, and its section 3.3 explicitly allows secondary
+    # licensing under the GPL. Used unmodified as a build/runtime dependency.
+    "MPL-2.0",
 ]
 
 [bans]

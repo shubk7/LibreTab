@@ -1,0 +1,36 @@
+[package]
+name = "libretab-android"
+description = "UniFFI bindings exposing the LibreTab protocol to the Android app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Only needed on the host to generate Kotlin bindings; keeps the Android
+# shared library free of CLI dependencies.
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+hex.workspace = true
+libretab-core = { workspace = true, default-features = false }
+libretab-proto.workspace = true
+thiserror.workspace = true
+uniffi = "0.29"
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
