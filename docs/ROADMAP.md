@@ -10,7 +10,7 @@ Legend: `[ ]` not started, `[~]` in progress, `[x]` done.
 
 Goal: remove the biggest unknowns before building on them. Each spike is time-boxed, lives in `spikes/`, and ends with a written result in DECISIONS.md and the "Known risks" table below.
 
-- [ ] **S1 evdi on the dev laptop (KDE Wayland):** create an output with a custom EDID, see all modes in KDE display settings, capture frames, check behavior with Intel + Nvidia hybrid graphics, measure CPU cost at 1080p60 and at the tablet's native resolution.
+- [~] **S1 evdi on the dev laptop (KDE Wayland):** create an output with a custom EDID, see all modes in KDE display settings, capture frames, check behavior with Intel + Nvidia hybrid graphics, measure CPU cost at 1080p60 and at the tablet's native resolution.
 - [~] **S2 FFmpeg low-latency encode:** test pattern to H.264 via NVENC, VAAPI and software. (`spikes/s2-ffmpeg-encode/` verified all three paths at 2000x1200@60 with no B-frames, a 2-second IDR interval and ~2-4.6 ms/frame encode time; intra-refresh, real desktop content and glass-to-glass measurement remain.)
 - [ ] **S3 Android decode:** receive H.264 over an ADB forward and decode with `MediaCodec` low-latency to a `SurfaceView`. Measure decode time. Query real codec capabilities on the Tab S6 Lite.
 - [ ] **S4 IddCx in a VM:** build Microsoft's sample/existing IDD driver, install with test signing, create a monitor with a custom mode list.
