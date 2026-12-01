@@ -27,7 +27,7 @@ use libretab_core::{
     TrustStore, TrustedPeer, VisibleDevice, default_data_dir, default_socket_path,
     now_unix_seconds,
 };
-use libretab_display::FakeDisplay;
+use libretab_display::{DisplayBackend, FakeDisplay};
 use libretab_encode::{EncodeError, Encoder, EncoderConfig};
 use libretab_proto::framing::Channel;
 use libretab_proto::messages::{
@@ -55,12 +55,16 @@ const SESSION_POLL_INTERVAL: Duration = Duration::from_millis(4);
 
 /// Display backend selection.
 ///
-/// Only [`DisplayKind::Fake`] exists until the evdi spike (S1) lands; the
-/// daemon still runs the real protocol, encoder and queue against it.
+/// `Fake` is the default so the daemon runs everywhere (CI, VMs, machines
+/// without the evdi module). `Evdi` creates a real virtual monitor; it needs
+/// `libevdi.so.1` and a node the daemon user may open (see `docs/PLATFORMS.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayKind {
     /// In-memory frames for headless use and tests.
     Fake,
+    /// evdi virtual display (Linux only).
+    #[cfg(unix)]
+    Evdi,
 }
 
 impl DisplayKind {
@@ -69,6 +73,8 @@ impl DisplayKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Fake => "fake",
+            #[cfg(unix)]
+            Self::Evdi => "evdi",
         }
     }
 
@@ -77,6 +83,8 @@ impl DisplayKind {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "fake" => Some(Self::Fake),
+            #[cfg(unix)]
+            "evdi" => Some(Self::Evdi),
             _ => None,
         }
     }
@@ -549,6 +557,7 @@ impl Daemon {
         let session_peer_name = session.peer_hello().device_name.clone();
         let context = SessionContext {
             session,
+            display: self.config.display,
             reader_stream,
             shutdown_stream,
             peer_name: session_peer_name,
@@ -655,6 +664,7 @@ impl Daemon {
 
 struct SessionContext {
     session: Session,
+    display: DisplayKind,
     reader_stream: TcpStream,
     shutdown_stream: TcpStream,
     peer_name: String,
@@ -668,6 +678,7 @@ struct SessionContext {
 fn run_session(context: SessionContext) {
     let SessionContext {
         session,
+        display,
         reader_stream,
         shutdown_stream,
         peer_name,
@@ -690,8 +701,25 @@ fn run_session(context: SessionContext) {
             read_control_messages(&mut reader, &reader_stop, &reader_keyframe, &messages_tx);
         });
 
+    let backend: Box<dyn DisplayBackend> = match display {
+        DisplayKind::Fake => Box::new(FakeDisplay::new()),
+        #[cfg(unix)]
+        DisplayKind::Evdi => match libretab_display::EvdiBackend::new() {
+            Ok(backend) => Box::new(backend),
+            Err(err) => {
+                let _ = started.send(Err(format!("could not start the evdi backend: {err}")));
+                stop.store(true, Ordering::Relaxed);
+                let _ = shutdown_stream.shutdown(Shutdown::Both);
+                if let Ok(handle) = reader_handle {
+                    let _ = handle.join();
+                }
+                return;
+            }
+        },
+    };
+
     let pipeline = DisplayPipeline::start(
-        FakeDisplay::new(),
+        backend,
         &peer_name,
         &capabilities,
         PipelineConfig::default(),

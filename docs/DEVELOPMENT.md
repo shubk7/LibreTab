@@ -42,6 +42,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just test` | Unit and integration tests (`cargo nextest`), including the daemon flow against the simulated tablet |
 | `just test-encode` | Encoder tests with the FFmpeg backend (needs FFmpeg development headers) |
 | `just sim` | Integration tests against the simulated tablet |
+| `just evdi-test` | Tier 2: create an evdi output and capture frames on the real desktop (needs the module loaded; not part of CI) |
 | `just fuzz <target>` | Run a parser fuzz target (needs nightly; `framing` by default) |
 | `just fuzz-smoke` | Short fuzz run of every target; part of `just ci` |
 | `just android` | Build the Android app (debug) |
@@ -69,7 +70,29 @@ just cli shutdown
 
 `libretabd` stores `host.key` and `peers.bin` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
 
-The display backend is `FakeDisplay` until the evdi backend lands (spike S1 has passed; see `spikes/s1-evdi/` and `docs/PLATFORMS.md`), so `connect` streams generated frames rather than the desktop. The rest of the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code.
+`--display` picks the backend: `fake` (default, generated frames) or `evdi` (a real virtual monitor). Everything else in the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code regardless of the backend.
+
+### evdi on the dev machine
+
+`EvdiBackend` loads `libevdi.so.1` with `dlopen`, so nothing needs to be installed at build time and CI stays green. To test against the real desktop:
+
+```
+# Build evdi from source (clang-built CachyOS kernel; see spikes/s1-evdi/README.md).
+git clone --depth 1 https://github.com/DisplayLink/evdi /tmp/opencode/evdi
+cd /tmp/opencode/evdi
+make LLVM=1 CC=clang FLAGS_C="-Wall -Wextra -Wno-error=missing-field-initializers -Wno-unused-parameter" module library
+sudo insmod /tmp/opencode/evdi/module/evdi.ko initial_device_count=1
+
+# Tell dlopen where the library is, then run the backend or the daemon.
+export LD_LIBRARY_PATH=/tmp/opencode/evdi/library
+just evdi-test
+cargo run -p libretab-display --example evdi_capture -- 10 /tmp/frame.ppm
+just daemon -- --display evdi
+```
+
+`initial_device_count=1` pre-creates a node, because creating one at runtime needs root (`/sys/devices/evdi/add` is `0600 root:root`); systemd-logind then grants the seat user access to `/dev/dri/cardN`. The packaging decision for this is still open (R-013).
+
+`kscreen-doctor -o` shows the new `DVI-I-1` output with the tablet's modes while a session is connected. Unload with `sudo rmmod evdi` when done.
 
 ### Setting up `just` and `gh`
 

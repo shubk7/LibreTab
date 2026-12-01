@@ -54,6 +54,10 @@ test-encode:
 sim:
     cargo nextest run -p libretab-simclient --features simclient-tests
 
+# Tier 2: evdi output + capture on the real desktop (needs the module loaded)
+evdi-test:
+    cargo test -p libretab-display --test evdi_module -- --ignored --nocapture
+
 # Build the Android app (debug)
 android:
     cd android && ./gradlew assembleDebug

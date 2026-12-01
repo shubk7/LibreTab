@@ -21,6 +21,8 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 |---|---|---|---|---|---|
 | B-001 | fixed | transport | all | `OutgoingQueue::push` requested a keyframe on every video/camera frame even when nothing was dropped | `19eb88f` |
 | B-002 | fixed | display (spike) | Linux | The S1 evdi probe only asked for an update from `update_ready`, so it never received one and KWin reported pageflip timeouts | `7341995` |
+| B-003 | fixed | testing | Linux | The two evdi integration tests ran in parallel on the same evdi card, so the second test disconnected the first | `9423445` |
+| B-004 | fixed | display | Linux | `EvdiBackend::next_frame` grabbed pixels even when evdi had not granted an update | `9423445` |
 
 ## Entries
 
@@ -49,8 +51,34 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Evidence: `spikes/s1-evdi/README.md` (result section); kernel log showed the connector connected and the mode set, but no frames.
 - Root cause: evdi expects the client to keep an update request outstanding. The canonical sequence is to request an update after registering the buffer (grabbing immediately if it returns true) and to request the next one right after each grab. Waiting for `update_ready` before ever requesting deadlocks the pipeline.
 - Fix: `7341995` (`pump()` in `spikes/s1-evdi/probe.c` keeps a request outstanding and chains the next one after each grab).
-- Regression test: none, because this is throwaway C spike code that never ships. The real `EvdiBackend` must implement the same request/grab chain; that backend will get a test when it lands.
+- Regression test: none for the throwaway C probe itself. The `EvdiBackend` that grew out of it implements the same request/grab chain, and `just evdi-test` (`crates/libretab-display/tests/evdi_module.rs`) exercises it against the real compositor.
 - Notes: Recorded in `docs/PLATFORMS.md` so the backend design does not repeat it.
+
+### B-003: Parallel evdi integration tests stole each other's device
+- Status: fixed
+- Area: testing
+- Platform: Linux, evdi
+- Found: 2026-12-01, running the new `EvdiBackend` integration tests
+- Steps to reproduce: Run `cargo test -p libretab-display --test evdi_module -- --ignored` with two separate tests that each create an evdi output.
+- Expected: Both tests capture frames.
+- Actual: No frames arrived, and the kernel logged `evdi_painter_connect: Double connect - replacing ...` followed by a failed disconnect.
+- Evidence: `journalctl -k` showed both tests opening `card2` at the same time and the second test's `Drop` disconnecting the device the first test was using.
+- Root cause: Rust runs tests in one binary on parallel threads, but evdi nodes are shared kernel resources with one active connection. The tests fought over the same card.
+- Fix: `9423445`, merging the checks into a single test that creates, captures, destroys and re-creates an output sequentially; the test file explains why it has only one test.
+- Regression test: `crates/libretab-display/tests/evdi_module.rs` is itself the regression test; it now passes with `just evdi-test`.
+
+### B-004: EvdiBackend grabbed pixels without a granted update
+- Status: fixed
+- Area: display
+- Platform: Linux, evdi
+- Found: 2026-12-01, by review of the new backend before committing
+- Steps to reproduce: Any `next_frame` iteration in which no update had been granted (for example right after a poll timeout) still called `evdi_grab_pixels`.
+- Expected: Grab only when `evdi_request_update` returned `true` or an `update_ready` event arrived, which is the documented contract.
+- Actual: `next_frame` grabbed whenever a mode was known, so stale or duplicate frames could be returned and the ioctl ran on every loop iteration.
+- Evidence: code review; the API contract is in `docs/details.md` of evdi and in `docs/PLATFORMS.md`.
+- Root cause: the request/grab handshake was implicit in `next_frame`'s control flow instead of being modelled, so it was easy to call the grab unconditionally.
+- Fix: `9423445`; `UpdateGate` in `crates/libretab-display/src/evdi.rs` models the handshake, grabbing consumes a grant, and a mode change resets it.
+- Regression test: `evdi::tests::gate_requests_only_when_no_update_is_outstanding`, `gate_grants_immediately_when_the_kernel_has_pixels`, `gate_never_requests_without_a_buffer`, `gate_resets_on_mode_change`.
 
 ## Entry template
 

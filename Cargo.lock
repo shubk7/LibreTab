@@ -431,6 +431,7 @@ dependencies = [
 name = "libretab-display"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libretab-encode",
  "libretab-proto",
  "thiserror",

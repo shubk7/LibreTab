@@ -23,6 +23,9 @@ thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# FFI (evdi, Windows display/input APIs).
+libc = "0.2"
+
 # Protocol serialization. See ADR-0019.
 serde = { version = "1.0", features = ["derive"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
@@ -39,7 +42,7 @@ sha2 = "0.10"
 hex = "0.4"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]

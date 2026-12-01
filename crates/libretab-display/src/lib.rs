@@ -10,6 +10,8 @@
 
 mod edid;
 mod error;
+#[cfg(unix)]
+mod evdi;
 mod fake;
 mod frame;
 
@@ -19,6 +21,8 @@ use libretab_proto::messages::DisplayMode;
 
 pub use edid::build_edid;
 pub use error::{DisplayError, OutputId};
+#[cfg(unix)]
+pub use evdi::EvdiBackend;
 pub use fake::{FakeDisplay, FakeFrameBehavior};
 pub use frame::{CapturedFrame, DirtyRect};
 pub use libretab_encode::PixelFormat;
@@ -79,4 +83,38 @@ pub trait DisplayBackend: Send {
     /// Returns [`DisplayError::OutputNotFound`] if `id` is unknown or already
     /// destroyed.
     fn destroy_output(&mut self, id: OutputId) -> Result<(), DisplayError>;
+}
+
+/// A boxed backend is itself a backend, so callers can pick the backend at
+/// runtime (for example `--display evdi` versus `--display fake`) without
+/// making the whole capture pipeline generic over the choice.
+impl<T: DisplayBackend + ?Sized> DisplayBackend for Box<T> {
+    fn name(&self) -> &'static str {
+        (**self).name()
+    }
+
+    fn create_output(
+        &mut self,
+        name: &str,
+        modes: &[DisplayMode],
+        preferred: DisplayMode,
+    ) -> Result<OutputId, DisplayError> {
+        (**self).create_output(name, modes, preferred)
+    }
+
+    fn next_frame(
+        &mut self,
+        id: OutputId,
+        timeout: Duration,
+    ) -> Result<Option<CapturedFrame<'_>>, DisplayError> {
+        (**self).next_frame(id, timeout)
+    }
+
+    fn active_mode(&self, id: OutputId) -> Result<Option<DisplayMode>, DisplayError> {
+        (**self).active_mode(id)
+    }
+
+    fn destroy_output(&mut self, id: OutputId) -> Result<(), DisplayError> {
+        (**self).destroy_output(id)
+    }
 }

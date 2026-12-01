@@ -46,8 +46,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("--display") => {
                 let value = next_value(&mut args, "--display")?;
                 let value = value.to_string_lossy();
-                config.display = DisplayKind::parse(&value)
-                    .ok_or_else(|| format!("unknown display backend {value:?} (try `fake`)"))?;
+                config.display = DisplayKind::parse(&value).ok_or_else(|| {
+                    format!("unknown display backend {value:?} (try `fake` or `evdi`)")
+                })?;
             }
             Some(other) => return Err(format!("unknown argument {other:?}").into()),
             None => return Err("arguments must be valid UTF-8".into()),
@@ -76,7 +77,7 @@ fn print_usage() {
         "  --socket <PATH>     IPC socket path (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n",
         "  --data-dir <PATH>   host key and peer store (default: $XDG_DATA_HOME/libretab)\n",
         "  --adb <HOST:PORT>   ADB server address (default: $ADB_SERVER_SOCKET or 127.0.0.1:5037)\n",
-        "  --display <KIND>    display backend: fake (default; evdi backend pending)\n",
+        "  --display <KIND>    display backend: fake (default) or evdi (needs libevdi.so.1 and a node)\n",
         "  -h, --help          show this help"
     ));
 }

@@ -39,7 +39,9 @@ The host keypair and trusted-peer list live in user-private files (`host.key`, `
 
 The Noise handshake runs with a read/write timeout on the ADB socket; the timeout is cleared before the session starts so long video pauses are not mistaken for failures. Pairing failures and rejections set a short cooldown to rate-limit attempts.
 
-The display backend is `FakeDisplay` until the evdi backend lands (S1 passed). Everything else in the path (ADB, Noise, FFmpeg H.264, dirty-rect skipping, bounded queue, IPC, trust store) is the production code, which is why the daemon integration test can run in CI.
+`DisplayKind` picks the backend per daemon run: `FakeDisplay` (default, headless) or `EvdiBackend` (a real virtual monitor on Linux). Both sit behind the same `DisplayBackend` trait and `DisplayPipeline`, so the daemon integration test exercises the production path (ADB, Noise, FFmpeg H.264, dirty-rect skipping, bounded queue, IPC, trust store) without a kernel module.
+
+`EvdiBackend` (`libretab-display/src/evdi.rs`) dlopens `libevdi.so.1` rather than linking it, so evdi is a runtime dependency, not a build one. Each output owns one evdi node, one registered BGRA buffer and a small event state machine: poll the DRM fd, apply mode changes, and keep an `evdi_request_update` outstanding (B-002). Mode changes arrive on the next grabbed frame, which is what makes `DisplayPipeline` recreate the encoder and send `SetMode`.
 
 ## Components
 
