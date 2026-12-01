@@ -26,7 +26,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-005 | fixed | android | Android | The app read the host key after `confirm()`, so pairing never completed on the tablet | `a021be2` |
 | B-006 | fixed | daemon | all | `libretab status` always reported `fake` as the session's display backend | `a021be2` |
 | B-007 | fixed | daemon | all | `libretab status` kept showing the session's starting mode after a compositor mode switch | `a021be2` |
-| B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | next commit |
+| B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | `7bfa371` |
 
 ## Entries
 
@@ -125,7 +125,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: The daemon died with SIGSEGV after the mode switch.
 - Evidence: coredumps for daemon PIDs 90108 and 91796 and for `evdi_encode_loop` PID 106331 show `SEGV_MAPERR` in a `libnvcuvid.so.1` worker thread; the daemon trace reaches `avcodec_send_frame`. The standalone example reproduced the crash with the old ordering and completed cleanly with the fix.
 - Root cause: `DisplayPipeline::step` opened the replacement encoder before dropping the old one. The assignment then destroyed the old NVENC session immediately after the new session had been created, leaving two sessions alive during teardown and crashing Nvidia's worker thread. Creating and destroying NVENC sessions must be serialized here.
-- Fix: `DisplayPipeline` now holds `Option<Box<dyn Encoder>>`; on a mode change it flushes and drops the old encoder before calling the encoder factory.
+- Fix: `7bfa371`; `DisplayPipeline` now holds `Option<Box<dyn Encoder>>`, and on a mode change it flushes and drops the old encoder before calling the encoder factory.
 - Regression test: `pipeline::tests::mode_switch_drops_the_old_encoder_before_opening_the_new_one` records the old encoder's `Drop` and fails if the factory is called first. The hardware example was also run through repeated mode switches without a crash.
 - Notes: This is an ordering fix, not a claim that every NVENC driver race is gone. The example remains as a manual Tier 2 reproducer.
 
