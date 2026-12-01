@@ -63,7 +63,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 | [SCOPE](docs/SCOPE.md) | Goals, non-goals, targets |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Components and data flow |
 | [PROTOCOL](docs/PROTOCOL.md) | Wire protocol, pairing, security |
-| [SECURITY](docs/SECURITY.md) | Threat model and protections ([reporting](../SECURITY.md)) |
+| [SECURITY](docs/SECURITY.md) | Threat model and protections ([reporting](SECURITY.md)) |
 | [PLATFORMS](docs/PLATFORMS.md) | Per-OS notes and packaging |
 | [DEVELOPMENT](docs/DEVELOPMENT.md) | Setup, build, conventions, workflow |
 | [TESTING](docs/TESTING.md) | Test tiers, simulated tablet, VM harness and setup runbook |
