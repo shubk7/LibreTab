@@ -115,7 +115,7 @@ pub struct PipelineStats {
 pub struct DisplayPipeline<D: DisplayBackend, F> {
     display: D,
     output_id: OutputId,
-    encoder: Box<dyn Encoder>,
+    encoder: Option<Box<dyn Encoder>>,
     encoder_factory: F,
     config: PipelineConfig,
     active_mode: DisplayMode,
@@ -183,7 +183,7 @@ where
         Ok(Self {
             display,
             output_id,
-            encoder,
+            encoder: Some(encoder),
             encoder_factory,
             config,
             active_mode: preferred,
@@ -227,10 +227,15 @@ where
 
         if frame_mode != *active_mode {
             // Drain the old encoder before switching resolution so the decoder
-            // receives a clean stream boundary before SetMode.
-            packets.clear();
-            encoder.flush(packets)?;
-            enqueue_packets(queue, packets, force_keyframe, stats)?;
+            // receives a clean stream boundary before SetMode, and drop it
+            // before the replacement is opened (B-008): NVENC's driver worker
+            // thread crashed when a new session was created while the previous
+            // one was being torn down.
+            if let Some(mut old_encoder) = encoder.take() {
+                packets.clear();
+                old_encoder.flush(packets)?;
+                enqueue_packets(queue, packets, force_keyframe, stats)?;
+            }
 
             let set_mode = Message::SetMode(SetMode { mode: frame_mode }).encode()?;
             queue.push(QueuedFrame::new(
@@ -240,7 +245,7 @@ where
                 set_mode,
             ))?;
 
-            *encoder = encoder_factory(frame_mode, config)?;
+            *encoder = Some(encoder_factory(frame_mode, config)?);
             *active_mode = frame_mode;
             *force_keyframe = true;
             mode_changed = true;
@@ -257,6 +262,11 @@ where
         packets.clear();
         let raw = frame.as_raw_frame(keyframe);
         let started = Instant::now();
+        // `start` opens an encoder and every mode change replaces it before
+        // reaching this point, so it cannot be `None` here.
+        let encoder = encoder
+            .as_mut()
+            .expect("encoder is initialized before encoding");
         encoder.encode(&raw, packets)?;
         let elapsed_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
         stats.last_encode_us = elapsed_us;
@@ -327,7 +337,9 @@ where
     /// Name of the encoder backend currently in use (for status reporting).
     #[must_use]
     pub fn encoder_backend(&self) -> &'static str {
-        self.encoder.backend_name()
+        self.encoder
+            .as_ref()
+            .map_or("unknown", |encoder| encoder.backend_name())
     }
 
     /// Flush the encoder, optionally send any remaining packets to `session`,
@@ -379,9 +391,11 @@ where
     }
 
     fn flush_remaining(&mut self) -> std::result::Result<(), PipelineError> {
-        self.encoder
-            .flush(&mut self.packets)
-            .map_err(PipelineError::from)?;
+        if let Some(encoder) = self.encoder.as_mut() {
+            encoder
+                .flush(&mut self.packets)
+                .map_err(PipelineError::from)?;
+        }
         enqueue_packets(
             &mut self.queue,
             &mut self.packets,
@@ -431,6 +445,9 @@ impl<D: DisplayBackend, F> Drop for DisplayPipeline<D, F> {
 mod tests {
     use super::*;
 
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     use libretab_display::{FakeDisplay, FakeFrameBehavior};
     use libretab_encode::{EncoderConfig, RawFrame};
     use libretab_proto::messages::{Decoder, InputCapabilities, MediaCapabilities};
@@ -439,6 +456,7 @@ mod tests {
         config: EncoderConfig,
         flushed: bool,
         forced_keyframes: Vec<u64>,
+        drop_flag: Option<Arc<AtomicBool>>,
     }
 
     impl StubEncoder {
@@ -454,7 +472,16 @@ mod tests {
                 config,
                 flushed: false,
                 forced_keyframes: Vec::new(),
+                drop_flag: None,
             })
+        }
+    }
+
+    impl Drop for StubEncoder {
+        fn drop(&mut self) {
+            if let Some(flag) = &self.drop_flag {
+                flag.store(true, Ordering::SeqCst);
+            }
         }
     }
 
@@ -602,6 +629,63 @@ mod tests {
         assert_eq!(pipeline.stats().frames_skipped_unchanged, 1);
 
         pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn mode_switch_drops_the_old_encoder_before_opening_the_new_one() {
+        // B-008: two NVENC sessions must not coexist during recreation. Track
+        // the first encoder's Drop and assert it ran before the second factory
+        // call, rather than only checking the final configuration.
+        let first_dropped = Arc::new(AtomicBool::new(false));
+        let factory_calls = Arc::new(AtomicUsize::new(0));
+        let dropped_in_factory = Arc::clone(&first_dropped);
+        let calls_in_factory = Arc::clone(&factory_calls);
+
+        let m1 = DisplayMode {
+            width: 320,
+            height: 240,
+            refresh_mhz: 60_000,
+        };
+        let m2 = DisplayMode {
+            width: 160,
+            height: 120,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![m1, m2], true),
+            PipelineConfig::default(),
+            move |mode, cfg| {
+                let call = calls_in_factory.fetch_add(1, Ordering::SeqCst);
+                if call > 0 {
+                    assert!(
+                        dropped_in_factory.load(Ordering::SeqCst),
+                        "old encoder was still alive when its replacement opened"
+                    );
+                }
+                let mut encoder = StubEncoder::open(mode, cfg)?;
+                if call == 0 {
+                    encoder.drop_flag = Some(Arc::clone(&dropped_in_factory));
+                }
+                Ok(Box::new(encoder))
+            },
+        )
+        .expect("start");
+
+        pipeline
+            .step(Duration::from_millis(10))
+            .expect("first frame");
+        let id = pipeline.output_id();
+        pipeline
+            .display_mut()
+            .switch_mode(id, m2)
+            .expect("switch mode");
+        pipeline
+            .step(Duration::from_millis(10))
+            .expect("switched frame");
+        assert_eq!(factory_calls.load(Ordering::SeqCst), 2);
+        assert!(first_dropped.load(Ordering::SeqCst));
     }
 
     #[test]

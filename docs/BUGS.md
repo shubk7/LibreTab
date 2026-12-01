@@ -26,6 +26,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-005 | fixed | android | Android | The app read the host key after `confirm()`, so pairing never completed on the tablet | `a021be2` |
 | B-006 | fixed | daemon | all | `libretab status` always reported `fake` as the session's display backend | `a021be2` |
 | B-007 | fixed | daemon | all | `libretab status` kept showing the session's starting mode after a compositor mode switch | `a021be2` |
+| B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | next commit |
 
 ## Entries
 
@@ -113,6 +114,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Root cause: `ActiveSessionInfo.active_mode` was written once at session start and never refreshed.
 - Fix: `a021be2`; the session loop now copies `pipeline.active_mode()` into the shared session info on every iteration.
 - Regression test: none, because changing the mode needs a compositor (the daemon integration test uses `FakeDisplay`). Verified on the real desktop with `kscreen-doctor`.
+
+### B-008: Encoder recreation crashed the NVENC driver thread
+- Status: fixed
+- Area: encoding
+- Platform: Linux, Nvidia NVENC (RTX 4050)
+- Found: 2026-12-01, switching the evdi output's mode with `kscreen-doctor` while streaming to the Tab S6 Lite.
+- Steps to reproduce: Start an evdi + NVENC session and switch between 2000x1200 and 1920x1080 a few times. `crates/libretab-daemon/examples/evdi_encode_loop.rs` reproduces it without a tablet.
+- Expected: The old encoder is flushed, the new one opens, and streaming continues.
+- Actual: The daemon died with SIGSEGV after the mode switch.
+- Evidence: coredumps for daemon PIDs 90108 and 91796 and for `evdi_encode_loop` PID 106331 show `SEGV_MAPERR` in a `libnvcuvid.so.1` worker thread; the daemon trace reaches `avcodec_send_frame`. The standalone example reproduced the crash with the old ordering and completed cleanly with the fix.
+- Root cause: `DisplayPipeline::step` opened the replacement encoder before dropping the old one. The assignment then destroyed the old NVENC session immediately after the new session had been created, leaving two sessions alive during teardown and crashing Nvidia's worker thread. Creating and destroying NVENC sessions must be serialized here.
+- Fix: `DisplayPipeline` now holds `Option<Box<dyn Encoder>>`; on a mode change it flushes and drops the old encoder before calling the encoder factory.
+- Regression test: `pipeline::tests::mode_switch_drops_the_old_encoder_before_opening_the_new_one` records the old encoder's `Drop` and fails if the factory is called first. The hardware example was also run through repeated mode switches without a crash.
+- Notes: This is an ordering fix, not a claim that every NVENC driver race is gone. The example remains as a manual Tier 2 reproducer.
 
 ## Entry template
 
