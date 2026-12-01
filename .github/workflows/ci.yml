@@ -130,6 +130,10 @@ jobs:
         with:
           tool: cargo-ndk
 
+      # Puts sdkmanager on PATH (the runner's SDK is not on it by default).
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v3
+
       # The runner images ship the Android SDK but not this exact NDK.
       - name: Install the Android NDK
         run: |
