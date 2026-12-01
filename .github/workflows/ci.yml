@@ -130,15 +130,14 @@ jobs:
         with:
           tool: cargo-ndk
 
-      # Puts sdkmanager on PATH (the runner's SDK is not on it by default).
-      - name: Set up the Android SDK
-        uses: android-actions/setup-android@v3
-
-      # The runner images ship the Android SDK but not this exact NDK.
-      - name: Install the Android NDK
+      # sdkmanager is not on PATH on the runners, and setup-android@v3 fails
+      # with current cmdline-tools ("Failed to find package 'tools'"), so call
+      # the preinstalled binary directly.
+      - name: Install the Android platform and NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager "ndk;28.2.13676358"
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "platforms;android-35" "ndk;28.2.13676358"
 
       - name: Rust shared library and Kotlin bindings
         run: bash scripts/android/build-rust.sh
