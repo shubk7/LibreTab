@@ -21,8 +21,8 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 |---|---|---|---|---|---|
 | B-001 | fixed | transport | all | `OutgoingQueue::push` requested a keyframe on every video/camera frame even when nothing was dropped | `19eb88f` |
 | B-002 | fixed | display (spike) | Linux | The S1 evdi probe only asked for an update from `update_ready`, so it never received one and KWin reported pageflip timeouts | `7341995` |
-| B-003 | fixed | testing | Linux | The two evdi integration tests ran in parallel on the same evdi card, so the second test disconnected the first | `9423445` |
-| B-004 | fixed | display | Linux | `EvdiBackend::next_frame` grabbed pixels even when evdi had not granted an update | `9423445` |
+| B-003 | fixed | testing | Linux | The two evdi integration tests ran in parallel on the same evdi card, so the second test disconnected the first | `7acd686` |
+| B-004 | fixed | display | Linux | `EvdiBackend::next_frame` grabbed pixels even when evdi had not granted an update | `7acd686` |
 
 ## Entries
 
@@ -64,7 +64,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: No frames arrived, and the kernel logged `evdi_painter_connect: Double connect - replacing ...` followed by a failed disconnect.
 - Evidence: `journalctl -k` showed both tests opening `card2` at the same time and the second test's `Drop` disconnecting the device the first test was using.
 - Root cause: Rust runs tests in one binary on parallel threads, but evdi nodes are shared kernel resources with one active connection. The tests fought over the same card.
-- Fix: `9423445`, merging the checks into a single test that creates, captures, destroys and re-creates an output sequentially; the test file explains why it has only one test.
+- Fix: `7acd686`, merging the checks into a single test that creates, captures, destroys and re-creates an output sequentially; the test file explains why it has only one test.
 - Regression test: `crates/libretab-display/tests/evdi_module.rs` is itself the regression test; it now passes with `just evdi-test`.
 
 ### B-004: EvdiBackend grabbed pixels without a granted update
@@ -77,7 +77,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: `next_frame` grabbed whenever a mode was known, so stale or duplicate frames could be returned and the ioctl ran on every loop iteration.
 - Evidence: code review; the API contract is in `docs/details.md` of evdi and in `docs/PLATFORMS.md`.
 - Root cause: the request/grab handshake was implicit in `next_frame`'s control flow instead of being modelled, so it was easy to call the grab unconditionally.
-- Fix: `9423445`; `UpdateGate` in `crates/libretab-display/src/evdi.rs` models the handshake, grabbing consumes a grant, and a mode change resets it.
+- Fix: `7acd686`; `UpdateGate` in `crates/libretab-display/src/evdi.rs` models the handshake, grabbing consumes a grant, and a mode change resets it.
 - Regression test: `evdi::tests::gate_requests_only_when_no_update_is_outstanding`, `gate_grants_immediately_when_the_kernel_has_pixels`, `gate_never_requests_without_a_buffer`, `gate_resets_on_mode_change`.
 
 ## Entry template
