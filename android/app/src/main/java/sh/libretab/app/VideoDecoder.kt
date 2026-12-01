@@ -21,6 +21,15 @@ class VideoDecoder(private val surface: Surface) {
     private var width = 0
     private var height = 0
 
+    // Decode-time instrumentation (spike S3). Keyed by presentation timestamp,
+    // which the host sets and MediaCodec echoes back on the output side.
+    private val queuedAt = HashMap<Long, Long>()
+    private var queued = 0L
+    private var rendered = 0L
+    private var dropped = 0L
+    private var latencyTotalUs = 0L
+    private var windowStartNs = System.nanoTime()
+
     /** (Re)configure for a mode, releasing the previous codec instance. */
     fun configure(width: Int, height: Int) {
         if (codec != null && this.width == width && this.height == height) return
@@ -44,11 +53,14 @@ class VideoDecoder(private val surface: Surface) {
         val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
         if (index < 0) {
             // Decoder is behind; dropping is cheaper than adding latency.
+            dropped++
             return
         }
         val buffer = codec.getInputBuffer(index) ?: return
         buffer.clear()
         buffer.put(data)
+        queuedAt[ptsUs] = System.nanoTime()
+        queued++
         codec.queueInputBuffer(index, 0, data.size, ptsUs, 0)
         drain(codec)
     }
@@ -80,14 +92,39 @@ class VideoDecoder(private val surface: Surface) {
                     if (index >= 0) {
                         // `true` renders to the surface; we never read pixels back.
                         codec.releaseOutputBuffer(index, true)
+                        noteRendered(info.presentationTimeUs)
                     }
                 }
             }
         }
     }
 
+    private fun noteRendered(ptsUs: Long) {
+        rendered++
+        queuedAt.remove(ptsUs)?.let { queuedNs ->
+            latencyTotalUs += (System.nanoTime() - queuedNs) / 1_000L
+        }
+        if (rendered % STATS_WINDOW_FRAMES == 0L) {
+            val elapsedMs = (System.nanoTime() - windowStartNs) / 1_000_000L
+            val fps = if (elapsedMs > 0) STATS_WINDOW_FRAMES * 1_000.0 / elapsedMs else 0.0
+            val avgMs = latencyTotalUs / 1_000.0 / STATS_WINDOW_FRAMES
+            Log.i(
+                TAG,
+                "decode: %.1f fps, avg input->output %.1f ms, %d queued, %d dropped".format(
+                    fps,
+                    avgMs,
+                    queued,
+                    dropped,
+                ),
+            )
+            windowStartNs = System.nanoTime()
+            latencyTotalUs = 0
+        }
+    }
+
     private companion object {
         const val TAG = "LibreTabDecoder"
         const val INPUT_TIMEOUT_US = 0L
+        const val STATS_WINDOW_FRAMES = 60L
     }
 }

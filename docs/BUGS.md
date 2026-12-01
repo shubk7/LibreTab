@@ -23,6 +23,9 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-002 | fixed | display (spike) | Linux | The S1 evdi probe only asked for an update from `update_ready`, so it never received one and KWin reported pageflip timeouts | `7341995` |
 | B-003 | fixed | testing | Linux | The two evdi integration tests ran in parallel on the same evdi card, so the second test disconnected the first | `7acd686` |
 | B-004 | fixed | display | Linux | `EvdiBackend::next_frame` grabbed pixels even when evdi had not granted an update | `7acd686` |
+| B-005 | fixed | android | Android | The app read the host key after `confirm()`, so pairing never completed on the tablet | next commit |
+| B-006 | fixed | daemon | all | `libretab status` always reported `fake` as the session's display backend | next commit |
+| B-007 | fixed | daemon | all | `libretab status` kept showing the session's starting mode after a compositor mode switch | next commit |
 
 ## Entries
 
@@ -79,6 +82,37 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Root cause: the request/grab handshake was implicit in `next_frame`'s control flow instead of being modelled, so it was easy to call the grab unconditionally.
 - Fix: `7acd686`; `UpdateGate` in `crates/libretab-display/src/evdi.rs` models the handshake, grabbing consumes a grant, and a mode change resets it.
 - Regression test: `evdi::tests::gate_requests_only_when_no_update_is_outstanding`, `gate_grants_immediately_when_the_kernel_has_pixels`, `gate_never_requests_without_a_buffer`, `gate_resets_on_mode_change`.
+
+### B-005: The app read the host key after confirming the pairing
+- Status: fixed
+- Area: android
+- Platform: Android (Tab S6 Lite)
+- Found: 2026-12-01, first real-device pairing (`LinkException$InvalidArgument: this pairing was already confirmed` in logcat)
+- Steps to reproduce: Pair from the host and tap "Codes match" in the app.
+- Expected: The session starts and the host key is persisted.
+- Actual: `resolvePairing` called `pending.confirm()` (which consumes the pairing) and then `pending.hostKey()`, which threw. The session never started on the tablet and no host key was stored, so the next connect would also have failed.
+- Evidence: logcat stack trace at `LinkController.resolvePairing(LinkController.kt:97)`.
+- Root cause: API call ordering; `PendingPair` is consumed by `confirm()`, so every other accessor must run first.
+- Fix: read `hostKey()` before `confirm()` in `LinkController.resolvePairing`.
+- Regression test: none on the JVM, because UniFFI-generated classes are final and need the native library. The Rust binding tests already use the correct order (`crates/libretab-android/src/lib.rs`); the Kotlin side was verified on the device, where pairing now completes and the key persists.
+
+### B-006: Status always reported the fake display backend
+- Status: fixed
+- Area: daemon
+- Platform: all
+- Found: 2026-12-01, `libretab status` during the first evdi session on the real tablet showed `Stream: fake + h264_nvenc`.
+- Root cause: `ActiveSessionInfo.display_backend` was the placeholder `"fake".to_owned()` from before the evdi backend existed.
+- Fix: report `display.name()` from the configured `DisplayKind`.
+- Regression test: `crates/libretab-daemon/tests/daemon_flow.rs` asserts the session reports `DisplayKind::Fake.name()`.
+
+### B-007: Status kept the session's starting mode after a mode switch
+- Status: fixed
+- Area: daemon
+- Platform: all
+- Found: 2026-12-01, after `kscreen-doctor output.DVI-I-1.mode.1920x1080@60` the host and tablet both switched to 1920x1080 but `libretab status` still showed 2000x1200.
+- Root cause: `ActiveSessionInfo.active_mode` was written once at session start and never refreshed.
+- Fix: the session loop now copies `pipeline.active_mode()` into the shared session info on every iteration.
+- Regression test: none, because changing the mode needs a compositor (the daemon integration test uses `FakeDisplay`). Verified on the real desktop with `kscreen-doctor`.
 
 ## Entry template
 

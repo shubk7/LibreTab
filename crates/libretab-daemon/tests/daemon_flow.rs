@@ -268,6 +268,11 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
     proceed_tx.send(()).expect("let tablet confirm");
     assert_eq!(connected.peer_name, "Test Tab");
     assert_eq!(connected.transport, format!("adb:{SERIAL}"));
+    assert_eq!(
+        connected.display_backend,
+        DisplayKind::Fake.name(),
+        "the session must report the backend that is really in use"
+    );
     assert_eq!(connected.active_mode, tablet_mode());
 
     ready_rx

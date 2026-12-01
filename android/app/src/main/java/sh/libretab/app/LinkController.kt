@@ -92,9 +92,12 @@ class LinkController(context: Context) {
             return
         }
         try {
+            // Read the key before confirming: confirm() consumes the pairing,
+            // so hostKey() afterwards would throw "already confirmed".
+            val hostKey = pending.hostKey()
             val session = pending.confirm()
             // Only a confirmed pairing is trusted (and persisted).
-            identity.setTrustedHostKey(pending.hostKey())
+            identity.setTrustedHostKey(hostKey)
             startSession(session)
         } catch (e: Exception) {
             reportError("Could not start the session", e)

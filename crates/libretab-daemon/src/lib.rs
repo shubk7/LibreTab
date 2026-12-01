@@ -755,7 +755,7 @@ fn run_session(context: SessionContext) {
         peer_name,
         peer_fingerprint: hex::encode(&peer_key[..4]),
         transport,
-        display_backend: "fake".to_owned(),
+        display_backend: display.name().to_owned(),
         encoder_backend: pipeline.encoder_backend().to_owned(),
         active_mode: pipeline.active_mode(),
     };
@@ -801,6 +801,13 @@ fn run_session(context: SessionContext) {
         {
             let mut shared = lock_shared(&shared);
             shared.stats = Some(pipeline.stats().into());
+            // The compositor can switch modes mid-session (kscreen-doctor,
+            // display settings); report the mode the pipeline is actually
+            // using rather than the one it started with (B-007).
+            let mode = pipeline.active_mode();
+            if let Some(active) = shared.active.as_mut() {
+                active.active_mode = mode;
+            }
         }
     }
 
