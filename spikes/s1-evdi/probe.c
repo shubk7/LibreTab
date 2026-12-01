@@ -46,6 +46,7 @@ struct probe {
 	unsigned long updates;
 	unsigned long frames;
 	unsigned long dirty_rects;
+	unsigned long dirty_pixels;
 	bool wrote_ppm;
 
 	struct timespec started;
@@ -95,6 +96,8 @@ static void write_ppm(struct probe *p)
 	printf("probe: wrote %s (%dx%d)\n", p->ppm_path, p->width, p->height);
 }
 
+static void pump(struct probe *p);
+
 static void register_buffer(struct probe *p)
 {
 	if (p->pixels) {
@@ -126,6 +129,7 @@ static void register_buffer(struct probe *p)
 	printf("probe: registered buffer %dx%d (stride %d, %.1f MiB)\n",
 	       p->width, p->height, p->stride,
 	       (double)p->pixels_len / (1024.0 * 1024.0));
+	pump(p);
 }
 
 static void on_mode_changed(struct evdi_mode mode, void *user_data)
@@ -138,10 +142,6 @@ static void on_mode_changed(struct evdi_mode mode, void *user_data)
 	p->width = mode.width;
 	p->height = mode.height;
 	p->mode_seen = true;
-	if (!p->started_set) {
-		clock_gettime(CLOCK_MONOTONIC, &p->started);
-		p->started_set = true;
-	}
 	register_buffer(p);
 }
 
@@ -151,25 +151,58 @@ static void on_dpms(int dpms_mode, void *user_data)
 	printf("probe: dpms mode %d\n", dpms_mode);
 }
 
-static void on_update_ready(int buffer_to_be_updated, void *user_data)
+static void pump(struct probe *p);
+
+static void grab_once(struct probe *p)
 {
-	struct probe *p = user_data;
 	struct evdi_rect rects[MAX_DIRTY_RECTS];
 	int count = MAX_DIRTY_RECTS;
 
-	p->updates++;
-	if (!evdi_request_update(p->handle, buffer_to_be_updated)) {
-		return;
-	}
 	evdi_grab_pixels(p->handle, rects, &count);
 	if (count > 0) {
 		p->frames++;
 		p->dirty_rects += (unsigned long)count;
+		for (int i = 0; i < count; i++) {
+			long w = rects[i].x2 - rects[i].x1;
+			long h = rects[i].y2 - rects[i].y1;
+			if (w > 0 && h > 0) {
+				p->dirty_pixels += (unsigned long)(w * h);
+			}
+		}
 		if (!p->wrote_ppm && p->ppm_path) {
 			write_ppm(p);
 			p->wrote_ppm = true;
 		}
 	}
+}
+
+/*
+ * evdi wants the client to keep a request outstanding: after grabbing a
+ * buffer, ask for the next update immediately. request_update() returning
+ * true means the pixels are ready now, so grab and ask again.
+ */
+static void pump(struct probe *p)
+{
+	if (p->buffer_id < 0) {
+		return;
+	}
+	/* Bounded so a pathological driver cannot recurse forever. */
+	for (int i = 0; i < 64; i++) {
+		if (!evdi_request_update(p->handle, p->buffer_id)) {
+			return;
+		}
+		grab_once(p);
+	}
+}
+
+static void on_update_ready(int buffer_to_be_updated, void *user_data)
+{
+	struct probe *p = user_data;
+
+	(void)buffer_to_be_updated;
+	p->updates++;
+	grab_once(p);
+	pump(p);
 }
 
 static evdi_handle open_device(void)
@@ -241,6 +274,7 @@ int main(int argc, char **argv)
 	struct probe p = {
 		.seconds = argc > 2 ? atoi(argv[2]) : 10,
 		.ppm_path = argc > 3 ? argv[3] : NULL,
+		.buffer_id = -1,
 	};
 	if (p.seconds <= 0) {
 		p.seconds = 10;
@@ -276,12 +310,25 @@ int main(int argc, char **argv)
 	free(edid);
 	printf("probe: connected, running for %d s\n", p.seconds);
 
+	/* The compositor may take a while to pick the output up, so the clock
+	 * starts at connect, not at the first mode change. */
+	clock_gettime(CLOCK_MONOTONIC, &p.started);
+	p.started_set = true;
+	struct timespec deadline = p.started;
+	deadline.tv_sec += p.seconds;
+
 	double cpu_before = cpu_seconds();
 	int fd = evdi_get_event_ready(p.handle);
 	bool timed_out = false;
 
-	while (!interrupted && p.started_set &&
-	       elapsed_seconds(&p.started) < (double)p.seconds) {
+	for (;;) {
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (interrupted || now.tv_sec > deadline.tv_sec ||
+		    (now.tv_sec == deadline.tv_sec &&
+		     now.tv_nsec >= deadline.tv_nsec)) {
+			break;
+		}
 		struct pollfd pfd = { .fd = fd, .events = POLLIN };
 		int ready = poll(&pfd, 1, 200);
 		if (ready < 0) {
@@ -312,6 +359,14 @@ int main(int argc, char **argv)
 	       wall, p.updates, p.frames, wall > 0 ? (double)p.frames / wall : 0.0);
 	printf("probe: dirty rects %lu (avg %.1f/frame)\n", p.dirty_rects,
 	       p.frames ? (double)p.dirty_rects / (double)p.frames : 0.0);
+	if (p.width > 0 && p.height > 0) {
+		double full = (double)p.width * (double)p.height;
+		printf("probe: dirty pixels %lu (avg %.1f%% of a frame)\n",
+		       p.dirty_pixels,
+		       p.frames ? (double)p.dirty_pixels * 100.0 /
+					  ((double)p.frames * full)
+				: 0.0);
+	}
 	printf("probe: cpu %.3f s total, %.3f ms/frame, %.1f%% of one core\n",
 	       cpu_after - cpu_before,
 	       p.frames ? (cpu_after - cpu_before) * 1000.0 / (double)p.frames

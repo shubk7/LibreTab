@@ -10,7 +10,7 @@ Legend: `[ ]` not started, `[~]` in progress, `[x]` done.
 
 Goal: remove the biggest unknowns before building on them. Each spike is time-boxed, lives in `spikes/`, and ends with a written result in DECISIONS.md and the "Known risks" table below.
 
-- [~] **S1 evdi on the dev laptop (KDE Wayland):** create an output with a custom EDID, see all modes in KDE display settings, capture frames, check behavior with Intel + Nvidia hybrid graphics, measure CPU cost at 1080p60 and at the tablet's native resolution.
+- [x] **S1 evdi on the dev laptop (KDE Wayland):** create an output with a custom EDID, see all modes in KDE display settings, capture frames, check behavior with Intel + Nvidia hybrid graphics, measure CPU cost at 1080p60 and at the tablet's native resolution. (`spikes/s1-evdi/` verified all of it: the output appears as `DVI-I-1` with the EDID modes, capture is correct, and 2000x1200 costs ~3.3 ms/frame for the copy plus ~17% of one core for KWin's llvmpipe compositing. KWin 6.7+ composites evdi in software because it has no render node; the client must keep an update request outstanding or KWin reports pageflip timeouts.)
 - [~] **S2 FFmpeg low-latency encode:** test pattern to H.264 via NVENC, VAAPI and software. (`spikes/s2-ffmpeg-encode/` verified all three paths at 2000x1200@60 with no B-frames, a 2-second IDR interval and ~2-4.6 ms/frame encode time; intra-refresh, real desktop content and glass-to-glass measurement remain.)
 - [ ] **S3 Android decode:** receive H.264 over an ADB forward and decode with `MediaCodec` low-latency to a `SurfaceView`. Measure decode time. Query real codec capabilities on the Tab S6 Lite.
 - [ ] **S4 IddCx in a VM:** build Microsoft's sample/existing IDD driver, install with test signing, create a monitor with a custom mode list.
@@ -27,7 +27,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [~] Workspace, CI, `justfile`, `libretab-simclient`
 - [x] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
 - [~] `ADB` transport (server-protocol client, device listing and app-socket open; tested against a mock ADB server, real tablet pending)
-- [~] `DisplayBackend` trait, EDID 1.4 builder and `FakeDisplay` implemented and tested; evdi backend pending spike S1
+- [~] `DisplayBackend` trait, EDID 1.4 builder and `FakeDisplay` implemented and tested; evdi spike S1 passed, evdi backend next
 - [~] FFmpeg encoder (H.264) + display pipeline: `Encoder`, `DisplayPipeline` (with dirty-rect skipping) and `h264_nvenc`/`libx264` tested; VAAPI hardware frames and AMF/QSV remain
 - [ ] Android app: connect, pair, decode, render
 - [x] Daemon + CLI (`libretab status/pair/connect`): trust store (ADR-0022), versioned IPC, ADB pairing/reconnect, session threads and FFmpeg pipeline; display backend is `FakeDisplay` until S1
@@ -96,7 +96,7 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 
 | ID | Area | Risk | How we find out | Status |
 |---|---|---|---|---|
-| R-001 | Linux display | evdi performance or stability on hybrid Intel + Nvidia graphics under KDE Wayland; system-memory copy cost at high resolution/refresh | Spike S1 | open |
+| R-001 | Linux display | evdi performance or stability on hybrid Intel + Nvidia graphics under KDE Wayland; system-memory copy cost at high resolution/refresh | Spike S1 | answered (works; ~3.3 ms/frame copy + ~17% of one core for KWin's software compositing at 2000x1200. KWin 6.7+ renders evdi outputs with llvmpipe because evdi has no render node, and 6.7.0 crashed on this path (KDE bug 521668); 6.8.3 is fine. Keep a KWin virtual-output fallback) |
 | R-002 | Linux packaging | evdi and v4l2loopback are DKMS modules: Secure Boot signing, breakage on new kernels, no Flatpak | Packaging work after M1 | open |
 | R-003 | Windows | Driver signing: a public release with a signed driver needs attestation signing (EV certificate); test signing needs Secure Boot off | Decide funding/sponsorship before the first public release | open |
 | R-004 | Encoding | FFmpeg encoder wrappers may not expose the low-latency controls we need (reference invalidation, intra refresh, slice output) | Spike S2 | open (NVENC/VAAPI/libx264 all produce no-B-frame low-latency streams; intra-refresh and real-content quality still to verify) |
@@ -108,3 +108,4 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 | R-010 | Linux UX | Stock GNOME has no tray; touch-to-output mapping differs per compositor | Later compositor work | open |
 | R-011 | Windows | Virtual audio driver base (e.g. SYSVAD) licensing and effort unknown; part of 1.0 (M6) | Research before M6 | open |
 | R-012 | Scope | 1.0 includes both OSes, all four transports, input and camera/mic/speakers: a large surface for one maintainer | Revisit after M3; re-scope through an ADR if needed | open |
+| R-013 | Linux packaging | Creating an evdi node at runtime needs root (`/sys/devices/evdi/add` is `0600 root:root`), but the daemon runs in the user session | Decide in M2: `initial_device_count` plus cleanup, a udev rule, or a privileged helper | open (S1 confirmed the permission; pre-created nodes are usable by the seat user via logind's ACL) |

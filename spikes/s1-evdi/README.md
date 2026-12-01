@@ -81,10 +81,67 @@ and process CPU time.
 
 ## Result
 
-_Pending: fill in after the run. Record the negotiated mode, whether KWin lists
-the output, frame rate, CPU ms/frame at 1080p60 and 2000x1200, and any kernel or
-KWin warnings._
+Run on 2026-12-01 with KWin 6.8.3, evdi 1.15.1 and the EDID from
+`libretab-display`.
+
+**It works, with one architectural caveat.** KWin creates a DrmGpu for the evdi
+card, pairs it with its software render device (llvmpipe over `/dev/udmabuf`)
+because evdi is a `DRM_BUS_PLATFORM` device without a `renderD` node, and
+composites the output on the CPU.
+
+What was observed:
+
+- The output appears as `DVI-I-1`, enabled by default, geometry `1746,0
+  2000x1200`, with exactly the EDID modes: `2000x1200@60* !`, `1920x1080@60`,
+  `1280x800@60`. The preferred mode is selected automatically.
+- Capture is correct: the PPM shows the real Plasma desktop, not garbage.
+- Every update is a full frame (100% dirty area), i.e. KWin redraws the whole
+  output each flip.
+- Sustained rate was ~48-52 fps, not 60, on a mostly static desktop.
+
+| Mode | Frames/s | CPU per grabbed frame | CPU while capturing |
+|---|---|---|---|
+| 2000x1200 | 48-50 | 3.0-3.6 ms | 13-18% of one core |
+| 1920x1080 | 48 | 3.1 ms | 15% of one core |
+| 1280x800 | 52 | 2.0 ms | 9% of one core |
+
+`kwin_wayland` itself went from 13% of one core idle to 30% while the evdi
+output was driven at 2000x1200, so the compositor side costs about as much as
+the copy: roughly 30% of one core in total for display plus capture, before
+H.264 encoding.
+
+Stability:
+
+- No crash and no kernel warning over several minutes of streaming; connect and
+  disconnect are clean.
+- KWin logs `Couldn't find any render device for /dev/dri/card2` when the module
+  is loaded, but recovers once the connector is connected.
+- **The client must always keep an update request outstanding.** An early probe
+  that only called `evdi_request_update` from the `update_ready` handler
+  produced `Pageflip timed out! This is a bug in the evdi kernel driver` and no
+  frames. Asking for the next update right after each grab fixed it. The real
+  backend must do the same.
+- Creating a node at runtime is root-only: `/sys/devices/evdi/add` is `0600
+  root:root`. Pre-creating nodes with `initial_device_count` works because
+  systemd-logind grants the seat user an ACL on `/dev/dri/cardN`.
+
+Not tested here: Intel-only and Nvidia-only configurations, suspend/resume,
+KWin restart with the module loaded, and 60 Hz with continuous full-screen
+content (e.g. video).
 
 ## Recommendation
 
-_Pending._
+Keep ADR-0003 (evdi behind `DisplayBackend`): it works on the target desktop,
+publishes the tablet's modes and costs ~30% of one core at 2000x1200 before
+encoding, which is acceptable on this hardware. Record two consequences:
+
+1. On KDE Wayland the output is composited by llvmpipe, so the compositor cost
+   is real. Keep a KWin-native virtual-output backend (the portal/KWin virtual
+   monitor path) as a documented fallback if a KWin regression hits again
+   (6.7.0 crashed on exactly this path, KDE bug 521668) or if compositor CPU
+   becomes a problem.
+2. Packaging needs a way to create evdi nodes from the user-session daemon:
+   either `options evdi initial_device_count=N` plus unused-node cleanup, or a
+   udev rule / privileged helper for `/sys/devices/evdi/add`. Decide this in M2
+   before `just dist`.
+

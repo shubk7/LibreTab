@@ -20,10 +20,11 @@ Decision: Rust for the host and the shared protocol core, Kotlin for the Android
 Consequences: Three toolchains. Keep the driver tiny and put logic in Rust.
 
 ## ADR-0003: Linux virtual display via evdi, behind `DisplayBackend`
-Status: Accepted (conditional on spike S1)
+Status: Accepted (S1 passed; see the update below)
 Context: Wayland has no single standard way to create a virtual monitor. evdi avoids compositor-specific code. Downsides: out-of-tree DKMS module, system-memory copy, hybrid-graphics fragility.
 Decision: Use evdi. Hide it behind a `DisplayBackend` trait. A custom EDID carries the tablet's mode list.
 Consequences: Packaging must handle DKMS and Secure Boot. If S1 shows unacceptable performance or instability, add a KWin-native backend.
+Update (S1, `spikes/s1-evdi/`): evdi 1.15.1 on KWin 6.8.3 Wayland publishes the tablet modes and captures correctly. Because evdi is a platform DRM device with no render node, KWin 6.7+ composites its output with the udmabuf software render device (llvmpipe), costing ~17% of one core at 2000x1200 on top of ~3.3 ms/frame for the copy. KWin 6.7.0 crashed on this path (KDE bug 521668); 6.8.3 is stable. The client must keep an `evdi_request_update` outstanding or KWin reports pageflip timeouts. Consequences: keep a KWin/portal virtual-output backend as a documented fallback for compositor regressions or if compositor CPU matters, and decide in M2 how the user-session daemon creates nodes (root-only `/sys/devices/evdi/add`).
 
 ## ADR-0004: Windows virtual display via IddCx (C++)
 Status: Accepted

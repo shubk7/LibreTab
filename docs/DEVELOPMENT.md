@@ -35,7 +35,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 |---|---|
 | `just check-tools` | Verify required/recommended tools are installed |
 | `just build` | `cargo build --workspace` |
-| `just daemon` | Run `libretabd` (fake display until evdi S1); extra args are passed through |
+| `just daemon` | Run `libretabd` (fake display until the evdi backend lands); extra args are passed through |
 | `just cli` | Run the `libretab` CLI; extra args are passed through |
 | `just fmt` | Format Rust code |
 | `just lint` | `fmt --check`, clippy (`-D warnings`), `cargo deny check` (+ Kotlin lint later) |
@@ -55,7 +55,7 @@ Keep this table in sync with the `justfile`. Scripts live under `scripts/`.
 ### Running the daemon and CLI
 
 ```
-just daemon                              # starts libretabd (fake display until S1)
+just daemon                              # starts libretabd (fake display until the evdi backend lands)
 just cli status
 just cli devices
 just cli pair                            # shows the 6-digit code, then asks y/N
@@ -69,7 +69,7 @@ just cli shutdown
 
 `libretabd` stores `host.key` and `peers.bin` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
 
-The display backend is `FakeDisplay` until the evdi spike (S1) completes, so `connect` streams generated frames rather than the desktop. The rest of the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code.
+The display backend is `FakeDisplay` until the evdi backend lands (spike S1 has passed; see `spikes/s1-evdi/` and `docs/PLATFORMS.md`), so `connect` streams generated frames rather than the desktop. The rest of the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code.
 
 ### Setting up `just` and `gh`
 

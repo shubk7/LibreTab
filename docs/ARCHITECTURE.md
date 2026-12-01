@@ -39,7 +39,7 @@ The host keypair and trusted-peer list live in user-private files (`host.key`, `
 
 The Noise handshake runs with a read/write timeout on the ADB socket; the timeout is cleared before the session starts so long video pauses are not mistaken for failures. Pairing failures and rejections set a short cooldown to rate-limit attempts.
 
-The display backend is `FakeDisplay` until the evdi spike (S1) lands. Everything else in the path (ADB, Noise, FFmpeg H.264, dirty-rect skipping, bounded queue, IPC, trust store) is the production code, which is why the daemon integration test can run in CI.
+The display backend is `FakeDisplay` until the evdi backend lands (S1 passed). Everything else in the path (ADB, Noise, FFmpeg H.264, dirty-rect skipping, bounded queue, IPC, trust store) is the production code, which is why the daemon integration test can run in CI.
 
 ## Components
 

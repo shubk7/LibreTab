@@ -6,11 +6,14 @@ Per-OS implementation notes. Items marked **(verify)** need a spike before being
 
 ### Virtual display: evdi
 - evdi is an out-of-tree kernel module (DKMS) with a userspace library (`libevdi`). It creates a virtual DRM connector that the compositor treats as another display.
-- A custom **EDID** carries the tablet's mode list, which is how every supported resolution and refresh rate shows up in KDE's display settings.
-- Frames come from system memory: the compositor renders on its GPU, then copies into evdi's buffers. This is fine at 1080p60 and gets costly at high resolution and refresh. Use evdi's dirty rectangles to skip encoding unchanged frames.
-- Hybrid graphics (Intel iGPU + Nvidia dGPU) is the main known risk. **Spike S1 must run on the actual dev laptop.**
+- A custom **EDID** carries the tablet's mode list, which is how every supported resolution and refresh rate shows up in KDE's display settings. Verified in spike S1: KWin lists `2000x1200@60`, `1920x1080@60` and `1280x800@60` and picks the preferred mode.
+- Frames come from system memory: the compositor renders, then copies into evdi's buffers. Use evdi's dirty rectangles to skip encoding unchanged frames. In S1 every update was a full frame, and the copy cost ~3.3 ms/frame at 2000x1200 (~15% of one core at 50 fps).
+- **KWin 6.7+ composites evdi outputs in software.** evdi is a platform DRM device with no render node, so KWin pairs it with its udmabuf/llvmpipe software render device. That added ~17% of one core at 2000x1200 in S1. KWin 6.7.0 crashed on this path (KDE bug 521668); 6.8.3 is stable.
+- The client must keep an `evdi_request_update` outstanding and ask for the next update right after each grab. Otherwise KWin reports pageflip timeouts and no frames arrive (found the hard way in S1).
+- Creating a node at runtime needs root: `/sys/devices/evdi/add` is `0600 root:root`. Nodes pre-created with `initial_device_count` are usable by the seat user because systemd-logind grants an ACL on `/dev/dri/cardN`. M2 must decide between a modprobe option, a udev rule and a privileged helper (R-013).
 - Keep evdi behind `DisplayBackend` so a compositor-native backend (KWin virtual outputs, Mutter virtual monitors) can be added if evdi's performance or stability is not good enough.
 - Licensing: `libevdi` is LGPL, compatible with GPLv3. Check the kernel module's license before shipping anything that bundles it.
+- Building evdi against a clang-built kernel (CachyOS): `make LLVM=1 CC=clang FLAGS_C="-Wall -Wextra -Wno-error=missing-field-initializers -Wno-unused-parameter" module library`. The stock flags include the GCC-only `-Werror=discarded-qualifiers`.
 
 ### Input: uinput
 - Create virtual devices through `/dev/uinput`: a touchscreen device and a tablet (pen) device. Pen axes: `ABS_X/Y`, `ABS_PRESSURE`, `ABS_TILT_X/Y`, `ABS_DISTANCE`, plus `BTN_TOOL_PEN`, `BTN_TOUCH`, `BTN_STYLUS`, `BTN_STYLUS2`.

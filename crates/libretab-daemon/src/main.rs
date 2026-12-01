@@ -76,7 +76,7 @@ fn print_usage() {
         "  --socket <PATH>     IPC socket path (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n",
         "  --data-dir <PATH>   host key and peer store (default: $XDG_DATA_HOME/libretab)\n",
         "  --adb <HOST:PORT>   ADB server address (default: $ADB_SERVER_SOCKET or 127.0.0.1:5037)\n",
-        "  --display <KIND>    display backend: fake (default; evdi pending S1)\n",
+        "  --display <KIND>    display backend: fake (default; evdi backend pending)\n",
         "  -h, --help          show this help"
     ));
 }
