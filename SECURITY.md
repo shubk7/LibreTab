@@ -1,49 +1,40 @@
-# Security Policy
-
-## Status
-
-LibreTab is pre-alpha and has had no security audit. Do not rely on it to protect sensitive data yet.
+# Security policy
 
 ## Reporting a vulnerability
 
-Please report privately, not through public issues.
+Please **do not** open a public issue for a security problem. Use GitHub's
+private vulnerability reporting: the repository's **Security** tab ->
+**Advisories** -> **Report a vulnerability**.
 
-- Preferred: GitHub private vulnerability reporting: https://github.com/shubk7/LibreTab/security/advisories/new
-- Alternative: email shubhamvinayakkulkarni@gmail.com
+Include:
 
-Include what you found, how to reproduce it, the affected version/commit and platform, and the impact you see. We aim to acknowledge reports within a few days and to agree on a disclosure timeline with you. Please give us reasonable time to fix before disclosing.
+- the commit or version you tested,
+- the platform (Linux/Windows/Android) and how you were connected (ADB, Wi-Fi,
+  USB),
+- steps to reproduce, or a proof of concept,
+- what an attacker gains (screen content, injected input, key material,
+  code execution, ...).
 
-## Supported versions
-
-Pre-1.0: only the latest commit on `main` and the latest release.
+LibreTab is maintained by one person in their spare time, so responses are best
+effort. You will get an acknowledgement, an assessment of the issue, and a fix or
+a documented reason why it is out of scope. Please give the maintainer time to
+fix the issue before disclosing it publicly.
 
 ## Scope
 
-In scope: the host daemon, CLI, GUI, Android app, shared protocol crate, Windows driver, installers/packages, and the pairing and transport protocol.
+In scope: the protocol and pairing, key storage, the daemon's IPC, input
+injection, and anything that exposes screen content or lets an attacker drive
+the tablet or the host.
 
-Out of scope: vulnerabilities in the OS, compositors, drivers or libraries we depend on (report those upstream; tell us if we must mitigate), and attacks requiring an already fully compromised host or tablet.
+Out of scope: attacks that already require root or an unlocked device, denial
+of service, and issues in third-party code (report those upstream; if a
+dependency needs an urgent bump here, do tell us).
 
-## Security design summary
+The threat model and the mechanisms that are supposed to stop each attack are
+documented in [docs/SECURITY.md](docs/SECURITY.md). If you find a gap between
+that document and the code, that gap is a bug.
 
-- **Authenticated, encrypted transport always,** including over USB. Noise protocol (`snow`); see [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- **Pairing:** first connection uses Noise XX with a 6-digit numeric comparison shown on both devices, plus an explicit "trust this device" prompt. Reconnects use IK with fallback to pairing; a changed key is never silently trusted.
-- **No unauthenticated mode.**
-- **Peer data is untrusted:** lengths are bounded, frame sizes capped, the framing parser is fuzzed.
-- **Least privilege:** the daemon does not run as root. Linux needs only device access for uinput/evdi through udev rules. The Windows driver is minimal.
-- **Privacy:** no telemetry, analytics or third-party network calls. Logs never contain keys or pairing codes.
+## Supported versions
 
-## Known limitations (pre-1.0)
-
-- The Windows driver is unsigned or test-signed, which requires lowering a Windows security setting. Users should only do this on machines they understand and control.
-- Kernel modules on Linux (evdi, v4l2loopback) run with kernel privileges. They are third-party code that we depend on.
-- The 6-digit pairing code gives limited entropy and relies on rate limiting and the user actually comparing the codes.
-- Once a device is paired, a compromised paired device can inject input into the host. Unpair devices you no longer trust.
-
-## Hardening checklist (maintainers)
-
-- [ ] Enable GitHub private vulnerability reporting in the repository settings
-- [ ] Fuzz the framing and control-message parsers
-- [ ] Threat model document (in `docs/` once the protocol stabilizes)
-- [ ] Reproducible, signed releases
-- [ ] Dependency audit in CI (`cargo deny`, `cargo audit`)
-- [ ] Key storage review per platform
+LibreTab has not reached 1.0. Only `main` is supported; there are no stable
+release branches to backport fixes to yet.
