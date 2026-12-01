@@ -37,6 +37,10 @@ Measured on the tablet:
 | 2000x1200, evdi desktop | 36-46 | 26-35 ms | 0 / ~1000 frames |
 | 1920x1080, evdi desktop | 43-48 | 30-35 ms | 7 / ~3300 frames |
 
+After moving output draining to its own thread (the first recommendation
+below), the same stream measured **15-20 ms** instead of 26-35 ms, at the same
+~36-43 fps. That single change roughly halved the decode segment.
+
 Other findings:
 
 - `MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency` is **not advertised**
@@ -60,10 +64,9 @@ Other findings:
 
 Keep `MediaCodec` + `SurfaceView`. Next steps, in order of expected win:
 
-1. Drain decoder output on its own thread instead of only when a new input is
-   queued, so an output buffer never waits for the next frame.
-2. Try `MediaFormat.KEY_PRIORITY = 0` (real-time priority) and re-measure the
-   ~30 ms decode latency; the low-latency feature flag is not available here.
+1. ~~Drain decoder output on its own thread~~ Done: ~30 ms -> ~16 ms.
+2. Try `MediaFormat.KEY_PRIORITY = 0` (real-time priority) and re-measure;
+   the low-latency feature flag is not available here.
 3. Attack the host capture rate (KWin's software compositing of the evdi
    output), since that currently caps the stream at ~45-50 fps.
 4. Measure glass-to-glass latency with a timer on the virtual output and a

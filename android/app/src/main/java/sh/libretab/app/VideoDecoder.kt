@@ -4,6 +4,9 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.util.Log
 import android.view.Surface
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 
 /**
  * Low-latency H.264 decoder rendering into a `SurfaceView`'s `Surface`.
@@ -13,22 +16,28 @@ import android.view.Surface
  * `csd-1` buffers are needed. If the host ever switches to length-prefixed
  * (avcC) output, this is the one place that has to change.
  *
- * Latency beats completeness: if the decoder does not accept input
- * immediately, the frame is dropped rather than queued.
+ * Input is queued on the session's receive thread, output is drained on its
+ * own thread (S3): draining only when a new input arrived added up to a frame
+ * of avoidable latency. Latency beats completeness: if the decoder does not
+ * accept input immediately, the frame is dropped rather than queued.
  */
 class VideoDecoder(private val surface: Surface) {
     private var codec: MediaCodec? = null
     private var width = 0
     private var height = 0
 
+    @Volatile private var outputRunning = false
+    private var outputThread: Thread? = null
+
     // Decode-time instrumentation (spike S3). Keyed by presentation timestamp,
-    // which the host sets and MediaCodec echoes back on the output side.
-    private val queuedAt = HashMap<Long, Long>()
-    private var queued = 0L
-    private var rendered = 0L
-    private var dropped = 0L
-    private var latencyTotalUs = 0L
-    private var windowStartNs = System.nanoTime()
+    // which the host sets and MediaCodec echoes back on the output side. These
+    // are touched by both threads, hence the concurrent/atomic types.
+    private val queuedAt = ConcurrentHashMap<Long, Long>()
+    private val queued = AtomicLong()
+    private val rendered = AtomicLong()
+    private val dropped = AtomicLong()
+    private val latencyTotalUs = AtomicLong()
+    private val windowStartNs = AtomicLong(System.nanoTime())
 
     /** (Re)configure for a mode, releasing the previous codec instance. */
     fun configure(width: Int, height: Int) {
@@ -44,29 +53,33 @@ class VideoDecoder(private val surface: Surface) {
         this.codec = codec
         this.width = width
         this.height = height
+        outputRunning = true
+        outputThread = thread(name = "libretab-decode-out") { outputLoop(codec) }
         Log.i(TAG, "decoder configured for ${width}x$height")
     }
 
-    /** Offer one access unit to the decoder and render whatever is ready. */
+    /** Offer one access unit to the decoder. Called on the receive thread. */
     fun decode(data: ByteArray, ptsUs: Long) {
         val codec = codec ?: return
         val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
         if (index < 0) {
             // Decoder is behind; dropping is cheaper than adding latency.
-            dropped++
+            dropped.incrementAndGet()
             return
         }
         val buffer = codec.getInputBuffer(index) ?: return
         buffer.clear()
         buffer.put(data)
         queuedAt[ptsUs] = System.nanoTime()
-        queued++
+        queued.incrementAndGet()
         codec.queueInputBuffer(index, 0, data.size, ptsUs, 0)
-        drain(codec)
     }
 
-    /** Release the codec and its output buffers. */
+    /** Stop the output thread, then release the codec and its buffers. */
     fun release() {
+        outputRunning = false
+        outputThread?.join(OUTPUT_JOIN_MS)
+        outputThread = null
         codec?.let {
             try {
                 it.stop()
@@ -80,51 +93,56 @@ class VideoDecoder(private val surface: Surface) {
         height = 0
     }
 
-    private fun drain(codec: MediaCodec) {
+    private fun outputLoop(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
-        while (true) {
-            when (val index = codec.dequeueOutputBuffer(info, 0)) {
-                MediaCodec.INFO_TRY_AGAIN_LATER -> return
-                MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+        while (outputRunning) {
+            val index = try {
+                codec.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
+            } catch (e: IllegalStateException) {
+                // The codec is being released on another thread.
+                return
+            }
+            when {
+                index >= 0 -> {
+                    // `true` renders to the surface; we never read pixels back.
+                    codec.releaseOutputBuffer(index, true)
+                    noteRendered(info.presentationTimeUs)
+                }
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     Log.i(TAG, "decoder output format changed: ${codec.outputFormat}")
                 }
-                else -> {
-                    if (index >= 0) {
-                        // `true` renders to the surface; we never read pixels back.
-                        codec.releaseOutputBuffer(index, true)
-                        noteRendered(info.presentationTimeUs)
-                    }
-                }
+                else -> Unit
             }
         }
     }
 
     private fun noteRendered(ptsUs: Long) {
-        rendered++
+        val count = rendered.incrementAndGet()
         queuedAt.remove(ptsUs)?.let { queuedNs ->
-            latencyTotalUs += (System.nanoTime() - queuedNs) / 1_000L
+            latencyTotalUs.addAndGet((System.nanoTime() - queuedNs) / 1_000L)
         }
-        if (rendered % STATS_WINDOW_FRAMES == 0L) {
-            val elapsedMs = (System.nanoTime() - windowStartNs) / 1_000_000L
+        if (count % STATS_WINDOW_FRAMES == 0L) {
+            val elapsedMs = (System.nanoTime() - windowStartNs.get()) / 1_000_000L
             val fps = if (elapsedMs > 0) STATS_WINDOW_FRAMES * 1_000.0 / elapsedMs else 0.0
-            val avgMs = latencyTotalUs / 1_000.0 / STATS_WINDOW_FRAMES
+            val avgMs = latencyTotalUs.getAndSet(0) / 1_000.0 / STATS_WINDOW_FRAMES
             Log.i(
                 TAG,
                 "decode: %.1f fps, avg input->output %.1f ms, %d queued, %d dropped".format(
                     fps,
                     avgMs,
-                    queued,
-                    dropped,
+                    queued.get(),
+                    dropped.get(),
                 ),
             )
-            windowStartNs = System.nanoTime()
-            latencyTotalUs = 0
+            windowStartNs.set(System.nanoTime())
         }
     }
 
     private companion object {
         const val TAG = "LibreTabDecoder"
         const val INPUT_TIMEOUT_US = 0L
+        const val OUTPUT_TIMEOUT_US = 10_000L
+        const val OUTPUT_JOIN_MS = 1_000L
         const val STATS_WINDOW_FRAMES = 60L
     }
 }
