@@ -16,6 +16,7 @@
 //! is their turn and reading otherwise.
 
 use core::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use libretab_proto::framing::{
     Channel, Chunk, Chunker, Frame, FrameFlags, HEADER_LEN, MAX_CHUNK_PAYLOAD, Reassembler,
@@ -227,6 +228,37 @@ impl Session {
         &self.peer_hello
     }
 
+    /// Split this session into an independent reader and writer using a cloned
+    /// handle to the underlying transport (for example `TcpStream::try_clone()`).
+    ///
+    /// Handshake reads always stop on an exact record boundary with no buffered
+    /// leftovers, so `reader_stream` starts cleanly at the first transport
+    /// record. Neither half holds the Noise cipher lock during blocking I/O.
+    #[must_use]
+    pub fn into_split(self, reader_stream: BoxedStream) -> (SessionReader, SessionWriter) {
+        let transport = Arc::new(Mutex::new(self.transport));
+        let peer_hello = self.peer_hello;
+        let reader = SessionReader {
+            stream: reader_stream,
+            transport: Arc::clone(&transport),
+            reassembler: self.reassembler,
+            peer_static: self.peer_static,
+            peer_hello: peer_hello.clone(),
+            in_cipher_buf: self.in_cipher_buf,
+            in_plain_buf: self.in_plain_buf,
+        };
+        let writer = SessionWriter {
+            stream: self.stream,
+            transport,
+            next_frame_id: self.next_frame_id,
+            peer_static: self.peer_static,
+            peer_hello,
+            write_buf: self.write_buf,
+            record_buf: self.record_buf,
+        };
+        (reader, writer)
+    }
+
     /// Send one logical frame on `channel`, splitting it into chunks as needed.
     ///
     /// The frame id is allocated per channel, starting at zero.
@@ -241,32 +273,23 @@ impl Session {
         pts_us: u64,
         payload: &[u8],
     ) -> Result<()> {
-        let slot = usize::from(channel.as_u8());
-        let frame_id = self
-            .next_frame_id
-            .get(slot)
-            .copied()
-            .ok_or(Error::UnexpectedChannel(channel))?;
-        if let Some(next) = self.next_frame_id.get_mut(slot) {
-            *next = next.wrapping_add(1);
-        }
-
-        let chunker = Chunker::new(channel, flags, frame_id, pts_us, payload, MAX_CHUNK_PAYLOAD)?;
-
-        // Split the borrow so the stream/transport and the reused buffers can be
-        // borrowed independently.
         let Session {
             stream,
             transport,
+            next_frame_id,
             write_buf,
             record_buf,
             ..
         } = self;
-        for chunk in chunker {
-            let len = chunk.encode_to(write_buf)?;
-            write_record(stream.as_mut(), transport, &write_buf[..len], record_buf)?;
-        }
-        Ok(())
+        let frame_id = alloc_frame_id(next_frame_id, channel)?;
+        let chunker = Chunker::new(channel, flags, frame_id, pts_us, payload, MAX_CHUNK_PAYLOAD)?;
+        send_chunks(
+            stream.as_mut(),
+            write_buf.as_mut_slice(),
+            record_buf,
+            chunker,
+            |plain, cipher| transport.encrypt(plain, cipher),
+        )
     }
 
     /// Send a control message.
@@ -313,26 +336,21 @@ impl Session {
     /// Fails on I/O errors and on malformed chunks, which per protocol close the
     /// connection.
     pub fn recv_frame(&mut self) -> Result<Frame> {
-        loop {
-            let len = read_length_prefix(self.stream.as_mut())?;
-            if !(NOISE_TAG_LEN..=MAX_NOISE_MESSAGE).contains(&len) {
-                return Err(Error::InvalidRecordLength(len));
-            }
-
-            self.in_cipher_buf.resize(len, 0);
-            read_exact(self.stream.as_mut(), &mut self.in_cipher_buf)?;
-
-            self.in_plain_buf.resize(len - NOISE_TAG_LEN, 0);
-            let plaintext_len = self
-                .transport
-                .decrypt(&self.in_cipher_buf, &mut self.in_plain_buf)?;
-            self.in_plain_buf.truncate(plaintext_len);
-
-            let chunk = Chunk::parse(&self.in_plain_buf)?;
-            if let Some(frame) = self.reassembler.push(chunk)? {
-                return Ok(frame);
-            }
-        }
+        let Session {
+            stream,
+            transport,
+            reassembler,
+            in_cipher_buf,
+            in_plain_buf,
+            ..
+        } = self;
+        recv_frame_with(
+            stream.as_mut(),
+            reassembler,
+            in_cipher_buf,
+            in_plain_buf,
+            |cipher, plain| transport.decrypt(cipher, plain),
+        )
     }
 
     /// Receive the next control message.
@@ -366,6 +384,189 @@ impl Session {
         self.send_message(&Message::Goodbye(libretab_proto::messages::Goodbye {
             reason,
         }))
+    }
+}
+
+/// Reading half of a split [`Session`], safe to move to a dedicated reader thread.
+pub struct SessionReader {
+    stream: BoxedStream,
+    transport: Arc<Mutex<Transport>>,
+    reassembler: Reassembler,
+    peer_static: [u8; 32],
+    peer_hello: Hello,
+    in_cipher_buf: Vec<u8>,
+    in_plain_buf: Vec<u8>,
+}
+
+impl SessionReader {
+    /// The peer's authenticated static key.
+    #[must_use]
+    pub const fn peer_static(&self) -> &[u8; 32] {
+        &self.peer_static
+    }
+
+    /// The peer's authenticated hello payload.
+    #[must_use]
+    pub const fn peer_hello(&self) -> &Hello {
+        &self.peer_hello
+    }
+
+    /// Receive the next completed logical frame, from any channel.
+    ///
+    /// # Errors
+    /// See [`Session::recv_frame`].
+    pub fn recv_frame(&mut self) -> Result<Frame> {
+        let Self {
+            stream,
+            transport,
+            reassembler,
+            in_cipher_buf,
+            in_plain_buf,
+            ..
+        } = self;
+        recv_frame_with(
+            stream.as_mut(),
+            reassembler,
+            in_cipher_buf,
+            in_plain_buf,
+            |cipher, plain| {
+                transport
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .decrypt(cipher, plain)
+            },
+        )
+    }
+
+    /// Receive the next control message.
+    ///
+    /// # Errors
+    /// See [`Session::recv_message`].
+    pub fn recv_message(&mut self) -> Result<Message> {
+        let frame = self.recv_frame()?;
+        if frame.channel != Channel::Control {
+            return Err(Error::UnexpectedChannel(frame.channel));
+        }
+        Ok(Message::decode(&frame.payload)?)
+    }
+}
+
+impl fmt::Debug for SessionReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionReader")
+            .field("peer_device", &self.peer_hello.device_name)
+            .field("peer_static", &hex_prefix(&self.peer_static))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Writing half of a split [`Session`], safe to move to a dedicated pipeline/writer thread.
+pub struct SessionWriter {
+    stream: BoxedStream,
+    transport: Arc<Mutex<Transport>>,
+    next_frame_id: [u32; Channel::COUNT],
+    peer_static: [u8; 32],
+    peer_hello: Hello,
+    write_buf: Vec<u8>,
+    record_buf: Vec<u8>,
+}
+
+impl SessionWriter {
+    /// The peer's authenticated static key.
+    #[must_use]
+    pub const fn peer_static(&self) -> &[u8; 32] {
+        &self.peer_static
+    }
+
+    /// The peer's authenticated hello payload.
+    #[must_use]
+    pub const fn peer_hello(&self) -> &Hello {
+        &self.peer_hello
+    }
+
+    /// Send one logical frame on `channel`.
+    ///
+    /// # Errors
+    /// See [`Session::send_frame`].
+    pub fn send_frame(
+        &mut self,
+        channel: Channel,
+        flags: FrameFlags,
+        pts_us: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        let Self {
+            stream,
+            transport,
+            next_frame_id,
+            write_buf,
+            record_buf,
+            ..
+        } = self;
+        let frame_id = alloc_frame_id(next_frame_id, channel)?;
+        let chunker = Chunker::new(channel, flags, frame_id, pts_us, payload, MAX_CHUNK_PAYLOAD)?;
+        send_chunks(
+            stream.as_mut(),
+            write_buf.as_mut_slice(),
+            record_buf,
+            chunker,
+            |plain, cipher| {
+                transport
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .encrypt(plain, cipher)
+            },
+        )
+    }
+
+    /// Send a control message.
+    ///
+    /// # Errors
+    /// See [`Session::send_message`].
+    pub fn send_message(&mut self, message: &Message) -> Result<()> {
+        let encoded = message.encode()?;
+        self.send_frame(Channel::Control, FrameFlags::empty(), 0, &encoded)
+    }
+
+    /// Send one queued frame.
+    ///
+    /// # Errors
+    /// See [`Session::send_queued`].
+    pub fn send_queued(&mut self, frame: QueuedFrame) -> Result<()> {
+        self.send_frame(frame.channel, frame.flags, frame.pts_us, &frame.payload)
+    }
+
+    /// Send every frame currently queued in `queue`, highest priority first.
+    ///
+    /// # Errors
+    /// See [`Session::flush_queue`].
+    pub fn flush_queue(&mut self, queue: &mut OutgoingQueue) -> Result<usize> {
+        let mut sent = 0;
+        while let Some(frame) = queue.pop() {
+            self.send_queued(frame)?;
+            sent += 1;
+        }
+        Ok(sent)
+    }
+
+    /// Send a `Goodbye` message.
+    ///
+    /// # Errors
+    /// See [`Session::goodbye`].
+    pub fn goodbye(&mut self, reason: libretab_proto::messages::GoodbyeReason) -> Result<()> {
+        self.send_message(&Message::Goodbye(libretab_proto::messages::Goodbye {
+            reason,
+        }))
+    }
+}
+
+impl fmt::Debug for SessionWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionWriter")
+            .field("peer_device", &self.peer_hello.device_name)
+            .field("peer_static", &hex_prefix(&self.peer_static))
+            .field("next_frame_id", &self.next_frame_id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -466,21 +667,65 @@ fn read_handshake_message(stream: &mut dyn crate::transport::ByteStream) -> Resu
     Ok(message)
 }
 
-fn write_record(
+fn alloc_frame_id(next_frame_id: &mut [u32; Channel::COUNT], channel: Channel) -> Result<u32> {
+    let slot = usize::from(channel.as_u8());
+    let frame_id = next_frame_id
+        .get(slot)
+        .copied()
+        .ok_or(Error::UnexpectedChannel(channel))?;
+    if let Some(next) = next_frame_id.get_mut(slot) {
+        *next = next.wrapping_add(1);
+    }
+    Ok(frame_id)
+}
+
+fn send_chunks(
     stream: &mut dyn crate::transport::ByteStream,
-    transport: &mut Transport,
-    plaintext: &[u8],
-    ciphertext: &mut Vec<u8>,
+    write_buf: &mut [u8],
+    record_buf: &mut Vec<u8>,
+    chunker: Chunker<'_>,
+    mut encrypt: impl FnMut(&[u8], &mut [u8]) -> libretab_proto::Result<usize>,
 ) -> Result<()> {
-    ciphertext.clear();
-    ciphertext.resize(plaintext.len() + NOISE_TAG_LEN, 0);
-    let len = transport.encrypt(plaintext, ciphertext)?;
-    // Cannot fail: a Noise message is at most 65535 bytes.
-    let prefix = u16::try_from(len).map_err(|_| Error::InvalidRecordLength(len))?;
-    stream.write_all(&prefix.to_le_bytes())?;
-    stream.write_all(&ciphertext[..len])?;
-    stream.flush()?;
+    for chunk in chunker {
+        let plain_len = chunk.encode_to(write_buf)?;
+        let plaintext = &write_buf[..plain_len];
+        record_buf.clear();
+        record_buf.resize(plaintext.len() + NOISE_TAG_LEN, 0);
+        let len = encrypt(plaintext, record_buf)?;
+        // Cannot fail: a Noise message is at most 65535 bytes.
+        let prefix = u16::try_from(len).map_err(|_| Error::InvalidRecordLength(len))?;
+        stream.write_all(&prefix.to_le_bytes())?;
+        stream.write_all(&record_buf[..len])?;
+        stream.flush()?;
+    }
     Ok(())
+}
+
+fn recv_frame_with(
+    stream: &mut dyn crate::transport::ByteStream,
+    reassembler: &mut Reassembler,
+    in_cipher_buf: &mut Vec<u8>,
+    in_plain_buf: &mut Vec<u8>,
+    mut decrypt: impl FnMut(&[u8], &mut [u8]) -> libretab_proto::Result<usize>,
+) -> Result<Frame> {
+    loop {
+        let len = read_length_prefix(stream)?;
+        if !(NOISE_TAG_LEN..=MAX_NOISE_MESSAGE).contains(&len) {
+            return Err(Error::InvalidRecordLength(len));
+        }
+
+        in_cipher_buf.resize(len, 0);
+        read_exact(stream, in_cipher_buf)?;
+
+        in_plain_buf.resize(len - NOISE_TAG_LEN, 0);
+        let plaintext_len = decrypt(in_cipher_buf, in_plain_buf)?;
+        in_plain_buf.truncate(plaintext_len);
+
+        let chunk = Chunk::parse(in_plain_buf)?;
+        if let Some(frame) = reassembler.push(chunk)? {
+            return Ok(frame);
+        }
+    }
 }
 
 fn read_length_prefix(stream: &mut dyn crate::transport::ByteStream) -> Result<usize> {
@@ -523,5 +768,86 @@ mod tests {
     fn hex_prefix_is_short_and_stable() {
         assert_eq!(hex_prefix(&[0xDE, 0xAD, 0xBE, 0xEF, 0x00]), "deadbeef...");
         assert_eq!(hex_prefix(&[0x01]), "01...");
+    }
+
+    #[test]
+    fn split_session_exchanges_messages_full_duplex() {
+        use libretab_proto::messages::{
+            Capabilities, InputCapabilities, MediaCapabilities, PROTOCOL_VERSION, Ping, Pong,
+        };
+        use std::net::{TcpListener, TcpStream};
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let client_tcp = TcpStream::connect(addr).expect("connect");
+        let (server_tcp, _) = listener.accept().expect("accept");
+
+        let client_read = client_tcp.try_clone().expect("clone client");
+        let server_read = server_tcp.try_clone().expect("clone server");
+
+        let hello = |name: &str| Hello {
+            version: PROTOCOL_VERSION,
+            device_name: name.into(),
+            capabilities: Capabilities {
+                display_modes: vec![libretab_proto::messages::DisplayMode {
+                    width: 2000,
+                    height: 1200,
+                    refresh_mhz: 60_000,
+                }],
+                decoders: vec![],
+                input: InputCapabilities {
+                    touch_points: 0,
+                    pen: None,
+                },
+                media: MediaCapabilities {
+                    camera: false,
+                    camera_count: 0,
+                    microphone: false,
+                    speakers: false,
+                },
+                app_version: "0.1.0".into(),
+            },
+        };
+
+        let k_host = LocalKeypair::generate().expect("k_host");
+        let k_tab = LocalKeypair::generate().expect("k_tab");
+
+        let host_hello = hello("host");
+        let tab_hello = hello("tablet");
+
+        let server_thread = thread::spawn(move || {
+            let sess = pair(Box::new(server_tcp), Role::Responder, &k_host, host_hello)
+                .expect("pair server")
+                .confirm();
+            let (mut reader, mut writer) = sess.into_split(Box::new(server_read));
+            writer
+                .send_message(&Message::Ping(Ping {
+                    nonce: 99,
+                    sent_us: 123,
+                }))
+                .expect("ping");
+            match reader.recv_message().expect("pong") {
+                Message::Pong(Pong { nonce, sent_us }) => {
+                    assert_eq!(nonce, 99);
+                    assert_eq!(sent_us, 123);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        });
+
+        let sess = pair(Box::new(client_tcp), Role::Initiator, &k_tab, tab_hello)
+            .expect("pair client")
+            .confirm();
+        let (mut reader, mut writer) = sess.into_split(Box::new(client_read));
+        match reader.recv_message().expect("ping") {
+            Message::Ping(Ping { nonce, sent_us }) => {
+                writer
+                    .send_message(&Message::Pong(Pong { nonce, sent_us }))
+                    .expect("pong");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        server_thread.join().expect("server thread");
     }
 }

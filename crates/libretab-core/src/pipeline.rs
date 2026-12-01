@@ -18,7 +18,7 @@ use libretab_proto::messages::{Capabilities, Codec, DisplayMode, Message, SetMod
 
 use crate::error::Error;
 use crate::outbound::{OutgoingQueue, PushError, QueuedFrame};
-use crate::session::Session;
+use crate::session::{Session, SessionWriter};
 
 /// Default target bitrate for v0 display streaming (12 Mbps).
 pub const DEFAULT_BITRATE_BPS: u32 = 12_000_000;
@@ -285,6 +285,17 @@ where
         Ok(session.flush_queue(&mut self.queue)?)
     }
 
+    /// Flush all queued frames into a split [`SessionWriter`], highest priority first.
+    ///
+    /// # Errors
+    /// Returns [`PipelineError::Session`] if writing to `writer` fails.
+    pub fn drain_to_writer(
+        &mut self,
+        writer: &mut SessionWriter,
+    ) -> std::result::Result<usize, PipelineError> {
+        Ok(writer.flush_queue(&mut self.queue)?)
+    }
+
     /// Mutable access to the underlying [`OutgoingQueue`] (e.g. to send pings or stats).
     pub fn queue_mut(&mut self) -> &mut OutgoingQueue {
         &mut self.queue
@@ -313,6 +324,12 @@ where
         self.stats
     }
 
+    /// Name of the encoder backend currently in use (for status reporting).
+    #[must_use]
+    pub fn encoder_backend(&self) -> &'static str {
+        self.encoder.backend_name()
+    }
+
     /// Flush the encoder, optionally send any remaining packets to `session`,
     /// and destroy the virtual display output.
     ///
@@ -323,18 +340,7 @@ where
         mut self,
         session: Option<&mut Session>,
     ) -> std::result::Result<(), PipelineError> {
-        let flush_res = self
-            .encoder
-            .flush(&mut self.packets)
-            .map_err(PipelineError::from)
-            .and_then(|()| {
-                enqueue_packets(
-                    &mut self.queue,
-                    &mut self.packets,
-                    &mut self.force_keyframe,
-                    &mut self.stats,
-                )
-            });
+        let flush_res = self.flush_remaining();
         let send_res = if let (Ok(()), Some(sess)) = (&flush_res, session) {
             self.drain_to(sess).map(|_| ())
         } else {
@@ -346,6 +352,42 @@ where
         send_res?;
         destroy_res?;
         Ok(())
+    }
+
+    /// Flush the encoder, send any remaining packets to `writer`, and destroy
+    /// the virtual display output.
+    ///
+    /// # Errors
+    /// Returns [`PipelineError`] if flushing or sending fails; the virtual
+    /// output is always destroyed.
+    pub fn finish_with_writer(
+        mut self,
+        writer: Option<&mut SessionWriter>,
+    ) -> std::result::Result<(), PipelineError> {
+        let flush_res = self.flush_remaining();
+        let send_res = if let (Ok(()), Some(w)) = (&flush_res, writer) {
+            self.drain_to_writer(w).map(|_| ())
+        } else {
+            Ok(())
+        };
+        self.destroyed = true;
+        let destroy_res = self.display.destroy_output(self.output_id);
+        flush_res?;
+        send_res?;
+        destroy_res?;
+        Ok(())
+    }
+
+    fn flush_remaining(&mut self) -> std::result::Result<(), PipelineError> {
+        self.encoder
+            .flush(&mut self.packets)
+            .map_err(PipelineError::from)?;
+        enqueue_packets(
+            &mut self.queue,
+            &mut self.packets,
+            &mut self.force_keyframe,
+            &mut self.stats,
+        )
     }
 }
 

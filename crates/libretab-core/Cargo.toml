@@ -9,14 +9,15 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+hex.workspace = true
 libretab-display.workspace = true
 libretab-encode = { workspace = true, default-features = false }
 libretab-proto.workspace = true
+postcard.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-hex.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true
