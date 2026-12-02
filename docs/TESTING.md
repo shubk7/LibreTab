@@ -127,7 +127,7 @@ Steps:
 9. **Validate.** Run `just vm-test <vm> smoke` twice. Both runs must behave identically, and afterwards `virsh list --all` and the overlay directory must be empty. Fix harness bugs, log them in BUGS.md, and update `docs/DEVELOPMENT.md` and the `justfile` table.
 
 ### Tier 3: measurement on real hardware
-- **Glass-to-glass latency:** show a millisecond counter on the host screen next to the tablet, photograph both with a high-speed camera (or a phone's slow-motion mode), and read the difference. Repeat across many frames and report p50/p95. An optional later improvement is a photodiode rig.
+- **Glass-to-glass latency:** mirror the laptop panel onto the evdi output (`kscreen-doctor output.DVI-I-1.mirror.eDP-1`), open `spikes/s3-android-decode/latency-clock.html` fullscreen on the host, and photograph the host screen and the tablet in one frame. Read the host time and the tablet time and take the difference; a bright page keeps the camera exposure short so the millisecond digits stay sharp. Repeat and report the range. First result: 69-79 ms (see `spikes/s3-android-decode/README.md`). An optional later improvement is a photodiode rig.
 - **Component timing:** the built-in `Stats` message reports capture, encode, send, receive, decode and present times. Use it to see where the budget goes.
 - **Encoders:** NVENC, VAAPI, QSV paths measured separately, and on both GPUs, because of hybrid graphics.
 - **Pen:** record raw `MotionEvent` fields from the S Pen and compare with what the host injects.
