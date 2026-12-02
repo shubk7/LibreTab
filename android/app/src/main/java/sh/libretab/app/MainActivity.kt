@@ -1,11 +1,14 @@
 package sh.libretab.app
 
+import android.app.Activity
 import android.os.Bundle
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,18 +19,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /**
  * Single-activity app: a status/pairing panel above the video surface.
  *
  * Video renders on a `SurfaceView` (ADR-0010), never in Compose: MediaCodec
  * needs a real `Surface` to decode onto with minimal copies.
+ *
+ * While streaming, the surface takes the whole panel and the system bars are
+ * hidden, so a stream at the tablet's native mode maps 1:1 to the display. Any
+ * chrome (status bar, nav bar, our own header) would otherwise make the video
+ * a scaled-down copy of the host desktop.
  */
 class MainActivity : ComponentActivity() {
     private lateinit var link: LinkController
@@ -52,53 +67,31 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainScreen(link: LinkController) {
     val state = link.state.value
+    val view = LocalView.current
+    val context = LocalContext.current
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text("LibreTab", style = MaterialTheme.typography.titleLarge)
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(state.status, style = MaterialTheme.typography.bodyMedium)
-            state.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-
-            state.pairingCode?.let { code ->
-                Spacer(modifier = Modifier.height(16.dp))
-                Text("Compare this code with the host:", style = MaterialTheme.typography.bodyMedium)
-                Text(code, style = MaterialTheme.typography.headlineLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { link.resolvePairing(accept = true) }) {
-                        Text("Codes match")
-                    }
-                    OutlinedButton(onClick = { link.resolvePairing(accept = false) }) {
-                        Text("Reject")
-                    }
-                }
-            }
-
-            if (state.streaming) {
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(onClick = { link.disconnect() }) {
-                    Text("Disconnect")
-                }
-            }
-
-            // Recovery path for a half-finished pairing: the tablet stored the
-            // host key but the host never stored this tablet (it died or the
-            // confirmation was interrupted). Reconnect then fails every time,
-            // so let the user start a fresh XX pairing without clearing app
-            // data (B-009).
-            if (!state.streaming && state.pairingCode == null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(onClick = { link.pairNewHost() }) {
-                    Text("Pair new host")
-                }
-            }
+    // Hide the system bars while streaming; swipe still reveals them briefly.
+    LaunchedEffect(state.streaming) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (state.streaming) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
+    }
 
-        // The decoder draws here; Compose only owns the layout.
+    // Back while streaming means "stop the stream", not "leave the app".
+    BackHandler(enabled = state.streaming) { link.disconnect() }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // The decoder draws here; Compose only owns the layout. It stays
+        // mounted for the activity's lifetime so the surface (and decoder)
+        // is not recreated when the session state changes.
         AndroidView(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
+            modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 SurfaceView(context).apply {
                     holder.addCallback(object : SurfaceHolder.Callback {
@@ -120,5 +113,53 @@ fun MainScreen(link: LinkController) {
                 }
             },
         )
+
+        if (state.streaming) {
+            // Small enough not to hide the desktop, but the user needs a way
+            // out without the keyboard.
+            OutlinedButton(
+                onClick = { link.disconnect() },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .alpha(0.7f),
+            ) {
+                Text("Disconnect")
+            }
+            return@Box
+        }
+
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Text("LibreTab", style = MaterialTheme.typography.titleLarge)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(state.status, style = MaterialTheme.typography.bodyMedium)
+            state.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+            state.pairingCode?.let { code ->
+                Spacer(modifier = Modifier.height(16.dp))
+                Text("Compare this code with the host:", style = MaterialTheme.typography.bodyMedium)
+                Text(code, style = MaterialTheme.typography.headlineLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = { link.resolvePairing(accept = true) }) {
+                        Text("Codes match")
+                    }
+                    OutlinedButton(onClick = { link.resolvePairing(accept = false) }) {
+                        Text("Reject")
+                    }
+                }
+            }
+
+            // Recovery path for a half-finished pairing: the tablet stored the
+            // host key but the host never stored this tablet (it died or the
+            // confirmation was interrupted). Reconnect then fails every time,
+            // so let the user start a fresh XX pairing without clearing app
+            // data (B-009).
+            if (state.pairingCode == null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = { link.pairNewHost() }) {
+                    Text("Pair new host")
+                }
+            }
+        }
     }
 }

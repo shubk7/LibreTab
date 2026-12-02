@@ -28,6 +28,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-007 | fixed | daemon | all | `libretab status` kept showing the session's starting mode after a compositor mode switch | `a021be2` |
 | B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | `7bfa371` |
 | B-009 | fixed | android | Android | A pairing interrupted after the tablet confirmed left the tablet trusting a host that never stored it, with no way to re-pair from the app | `95c0d03` |
+| B-010 | fixed | android | Android | While streaming, the video was a rescaled copy squeezed under the app header and the system bars instead of filling the panel | next commit |
 
 ## Entries
 
@@ -143,6 +144,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Fix: `95c0d03`; the app now shows a "Pair new host" action whenever it is not streaming and no code is on screen, which sets `expectPairing` so the next host connection starts a fresh XX pairing. No protocol change. Verified on the Tab S6 Lite: with the host's peer record removed, `libretab pair` failed with "peer closed the connection"; after tapping "Pair new host" the same command paired and streamed.
 - Regression test: manual, as above. A protocol-level symmetric confirmation (host tells the tablet it stored the peer before the tablet persists) would remove the window entirely but changes the wire format, so it is tracked as R-014 rather than fixed here.
 - Notes: Also affects any host crash between the tablet's confirmation and `ConfirmPair`. The tablet keeps trusting the old host until it re-pairs, which is the intended behaviour.
+
+### B-010: Streaming video did not fill the tablet screen
+- Status: fixed
+- Area: android
+- Platform: Android
+- Found: 2026-12-02, during the glass-to-glass measurement, by review on the real tablet.
+- Steps to reproduce: Stream a 1920x1080 or 2000x1200 desktop to the Tab S6 Lite and look at the app.
+- Expected: The stream fills the panel, 1:1 when the stream mode matches the tablet's native 2000x1200.
+- Actual: The app header, the Android status bar and the nav bar shrank the `SurfaceView` to roughly 2000x950, so `SurfaceFlinger` rescaled and slightly stretched the stream, and the desktop was letterboxed. The measurement photos showed the app chrome and the system bars inside the mirrored area.
+- Evidence: `adb exec-out screencap` while streaming showed the header, the status bar and the nav bar around a ~2000x950 video area; `dumpsys` reported the full 2000x1200 panel.
+- Root cause: `MainScreen` always composed a status column above the video, and the activity never hid the system bars. For a secondary-display app the video is the whole UI.
+- Fix: next commit; while streaming, the activity hides the system bars (swipe reveals them), the header is replaced by a small translucent "Disconnect" button over the video, and the back gesture disconnects instead of leaving the app. The `SurfaceView` stays mounted for the activity's lifetime so the decoder is not recreated on state changes.
+- Regression test: manual; verified with `adb screencap` that the mirrored desktop fills 2000x1200 with no app or system chrome, and that disconnecting restores the header and the bars.
+- Notes: Aspect ratio is still whatever the surface has; a stream whose mode differs from the panel is stretched rather than letterboxed. Worth handling when the host stops always offering the panel's native mode.
 
 ## Entry template
 
