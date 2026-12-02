@@ -584,10 +584,13 @@ impl EvdiOutput {
 
             // The grant is consumed whether or not the grab produced pixels,
             // so a failed grab re-requests instead of spinning on stale data.
-            if self.gate.take_grant()
-                && self.grab()
-                && let Some(mode) = self.mode
-            {
+            let grabbed = self.gate.take_grant() && self.grab();
+            // Re-arm before returning the frame so a request stays
+            // outstanding while the caller encodes and sends it: the update
+            // handshake is meant to be continuous, and a request only made on
+            // the next call leaves a gap of one frame.
+            self.pump();
+            if grabbed && let Some(mode) = self.mode {
                 let stride = usize::from(mode.width) * 4;
                 return Ok(Some(CapturedFrame {
                     mode,
