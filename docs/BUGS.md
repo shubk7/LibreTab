@@ -29,7 +29,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | `7bfa371` |
 | B-009 | fixed | android | Android | A pairing interrupted after the tablet confirmed left the tablet trusting a host that never stored it, with no way to re-pair from the app | `95c0d03` |
 | B-010 | fixed | android | Android | While streaming, the video was a rescaled copy squeezed under the app header and the system bars instead of filling the panel | `65a5bd8` |
-| B-011 | fixed | android | Android | The app drew its status text and pairing code in near-black on the dark window, so only the buttons were visible while pairing | `PENDING` |
+| B-011 | fixed | android | Android | The app drew its status text and pairing code in near-black on the dark window, so only the buttons were visible while pairing | `262032b` |
 
 ## Entries
 
@@ -170,7 +170,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: the screen was black apart from the **Codes match** and **Reject** buttons; the code and every label were invisible. The code could only be recovered from the host CLI.
 - Evidence: `adb exec-out screencap` before and after the fix; logcat showed `Handshake failed / v1=protocol error: handshake failed: input error` when a host with an unknown key tried to reconnect.
 - Root cause: the activity uses the platform `Theme.Material.NoActionBar`, whose window background is dark, while Compose's plain `MaterialTheme {}` is the *light* colour scheme. Text therefore used `onBackground` (near-black) on a near-black window; the buttons stayed visible because they paint their own container colour. Separately, targetSdk 35 draws edge-to-edge, so the header sat under the status-bar clock.
-- Fix: `PENDING`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
+- Fix: `262032b`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
 - Regression test: manual, checked with `adb screencap` that the pairing code is visible and matches the CLI. Reason no automated test: the app has no Compose UI test harness (Robolectric or instrumentation) yet, and this defect is about rendered colours, so a plain JVM test cannot see it. Adding that harness is worthwhile before the UI grows.
 - Notes: the manifest theme and the Compose theme must agree; the `Surface` keeps rendering correct regardless of the platform window colour.
 
