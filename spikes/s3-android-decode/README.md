@@ -1,7 +1,6 @@
 # Spike S3: Android H.264 decode on the Galaxy Tab S6 Lite
 
-**Status: done (first real-device pass, 2026-12-01).** Glass-to-glass latency is
-still unmeasured; see the follow-ups.
+**Status: done (2026-12-01, glass-to-glass measured 2026-12-02).**
 
 ## Question
 
@@ -39,7 +38,8 @@ Measured on the tablet:
 
 After moving output draining to its own thread (the first recommendation
 below), the same stream measured **15-20 ms** instead of 26-35 ms, at the same
-~36-43 fps. That single change roughly halved the decode segment.
+~36-43 fps. That single change roughly halved the decode segment. A later run
+after the `snow` 0.10.2 update measured **10-16 ms at 44-58 fps**.
 
 Other findings:
 
@@ -60,6 +60,35 @@ Other findings:
 - Two app bugs were only found by this run: B-005 (host key read after
   `confirm()`) and the status-display bugs B-006/B-007.
 
+## Glass-to-glass latency (2026-12-02)
+
+Method: the evdi output (`DVI-I-1`) mirrors the laptop panel with
+`kscreen-doctor output.DVI-I-1.mirror.eDP-1`, and `latency-clock.html` (in this
+directory) is opened fullscreen in the host browser. The page shows the host
+wall clock with milliseconds, so the tablet displays the same clock one encode
+and one decode later. A phone photo of both screens in the same frame then
+reads the host time and the tablet time directly; the difference is the
+glass-to-glass latency. Three photos, taken a few seconds apart, all with
+sharp digits:
+
+| Photo | Host | Tablet | Difference |
+|---|---|---|---|
+| 4 | 12:44:38.100 | 12:44:38.021 | 79 ms |
+| 5 | 12:44:41.696 | 12:44:41.627 | 69 ms |
+| 6 | 12:44:44.839 | 12:44:44.766 | 73 ms |
+
+**Glass-to-glass latency is 69-79 ms (median ~73 ms) at 2000x1200, 60 Hz,
+NVENC, release builds on both ends.** Three earlier photos of the same setup
+with a dark page (long camera exposure, blurred millisecond digits) suggested
+55-115 ms; the bright page gives readable digits and is the method to repeat.
+
+Where the time goes: ~7-9 ms host encode, ~10-16 ms tablet decode
+input->output, and one 16.7 ms frame each for host composition and tablet
+scanout. The rest is frame buffering at the capture/encode and
+decode/render boundaries. The host capture rate is the limiting factor: KWin
+composites the evdi output with llvmpipe (S1), which holds the stream at
+~44-58 fps rather than 60, and that queueing shows up as latency.
+
 ## Recommendation
 
 Keep `MediaCodec` + `SurfaceView`. Next steps, in order of expected win:
@@ -68,9 +97,10 @@ Keep `MediaCodec` + `SurfaceView`. Next steps, in order of expected win:
 2. Try `MediaFormat.KEY_PRIORITY = 0` (real-time priority) and re-measure;
    the low-latency feature flag is not available here.
 3. Attack the host capture rate (KWin's software compositing of the evdi
-   output), since that currently caps the stream at ~45-50 fps.
-4. Measure glass-to-glass latency with a timer on the virtual output and a
-   photo of both screens; the numbers above are only the decode segment.
+   output), since it currently caps the stream at ~44-58 fps and contributes
+   queueing delay. This is now the largest single lever left.
+4. ~~Measure glass-to-glass latency~~ Done: 69-79 ms; repeat the photo method
+   after any pipeline change.
 
 Not covered: Exynos vs Snapdragon differences, other tablets, 60 Hz sustained
 with a busy desktop, and power/thermal behavior over long sessions.

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LibreTab latency clock</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #fff; color: #000; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: monospace; }
+  #clock { font-size: 10.5vw; font-weight: bold; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+  #help { margin-top: 2vh; font-size: 2.2vw; }
+</style>
+<div id="clock">--:--:--.---</div>
+<div id="help">Photograph this screen and the tablet together</div>
+<script>
+  function update() {
+    const now = new Date();
+    const pad = (n, w = 2) => String(n).padStart(w, '0');
+    document.getElementById('clock').textContent =
+      pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' +
+      pad(now.getSeconds()) + '.' + pad(now.getMilliseconds(), 3);
+    requestAnimationFrame(update);
+  }
+  update();
+</script>
