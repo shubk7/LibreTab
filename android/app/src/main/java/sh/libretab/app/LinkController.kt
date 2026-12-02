@@ -79,7 +79,10 @@ class LinkController(context: Context) {
     /** Next incoming connection pairs again, even if a host is already trusted. */
     fun pairNewHost() {
         expectPairing = true
-        state.value = state.value.copy(detail = "The next connection will pair from scratch")
+        state.value = state.value.copy(
+            status = "Waiting to pair",
+            detail = "The next host connection will pair from scratch",
+        )
     }
 
     /** Resolve the on-screen code comparison. Nothing is stored on rejection. */

@@ -80,6 +80,18 @@ fun MainScreen(link: LinkController) {
                     Text("Disconnect")
                 }
             }
+
+            // Recovery path for a half-finished pairing: the tablet stored the
+            // host key but the host never stored this tablet (it died or the
+            // confirmation was interrupted). Reconnect then fails every time,
+            // so let the user start a fresh XX pairing without clearing app
+            // data (B-009).
+            if (!state.streaming && state.pairingCode == null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = { link.pairNewHost() }) {
+                    Text("Pair new host")
+                }
+            }
         }
 
         // The decoder draws here; Compose only owns the layout.
