@@ -27,10 +27,10 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [~] Workspace, CI, `justfile`, `libretab-simclient`
 - [x] Protocol v0: framing, channels, Noise XX pairing + IK reconnect
 - [x] `ADB` transport (server-protocol client, device listing and app-socket open; tested against a mock ADB server and against a real Tab S6 Lite over USB)
-- [~] `DisplayBackend` trait, EDID 1.4 builder, `FakeDisplay` and `EvdiBackend` implemented; evdi verified on the real desktop (S1 and `just evdi-test`), real-tablet ADB validation still pending
+- [x] `DisplayBackend` trait, EDID 1.4 builder, `FakeDisplay` and `EvdiBackend`: evdi verified on the real desktop (S1 and `just evdi-test`) and streamed to the Tab S6 Lite over ADB, including compositor mode switches
 - [~] FFmpeg encoder (H.264) + display pipeline: `Encoder`, `DisplayPipeline` (with dirty-rect skipping) and `h264_nvenc`/`libx264` tested; VAAPI hardware frames and AMF/QSV remain
 - [x] Android app: `android/` (Compose UI, SurfaceView + MediaCodec, abstract-socket accept, pairing/reconnect through UniFFI). Verified on the Tab S6 Lite with the fake and evdi backends, including mid-stream mode switches
-- [x] Daemon + CLI (`libretab status/pair/connect`): trust store (ADR-0022), versioned IPC, ADB pairing/reconnect, session threads and FFmpeg pipeline; display backend is `FakeDisplay` until S1
+- [x] Daemon + CLI (`libretab status/pair/connect`): trust store (ADR-0022), versioned IPC, ADB pairing/reconnect, session threads and FFmpeg pipeline; `--display evdi` and `--display fake` both work end to end
 - [x] First end-to-end measurement of glass-to-glass latency (69-79 ms at 2000x1200/60 Hz with NVENC and the Tab S6 Lite, measured by photographing a millisecond clock on the host panel and the mirrored evdi output; see `spikes/s3-android-decode/README.md`)
 
 ## M2: Dashboard and background operation (Linux)
