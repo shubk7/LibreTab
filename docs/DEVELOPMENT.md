@@ -122,6 +122,8 @@ just daemon -- --display evdi
 
 `kscreen-doctor -o` shows the new `DVI-I-1` output with the tablet's modes while a session is connected. Unload with `sudo rmmod evdi` when done.
 
+Mirroring has a KWin 6.8.3 caveat (B-012): if the mirrored laptop output switches to a mode whose width *and* height both differ from the evdi output's mode (for example 1920x1080 or 1280x720 while the virtual output is 2000x1200), KWin stops committing frames to the virtual output and the stream freezes until the mode changes again. Modes that share one dimension keep working (1920x1200 or 1600x1200 against 2000x1200, 1280x720 against 1280x800). For mirroring, give the virtual output a matching mode in the display settings, or use an extended layout instead.
+
 ### Android app
 
 Needs the Android SDK (platform 35, build-tools), an NDK, `cargo-ndk` and the Rust Android targets:

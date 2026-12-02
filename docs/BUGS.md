@@ -30,6 +30,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-009 | fixed | android | Android | A pairing interrupted after the tablet confirmed left the tablet trusting a host that never stored it, with no way to re-pair from the app | `95c0d03` |
 | B-010 | fixed | android | Android | While streaming, the video was a rescaled copy squeezed under the app header and the system bars instead of filling the panel | `65a5bd8` |
 | B-011 | fixed | android | Android | The app drew its status text and pairing code in near-black on the dark window, so only the buttons were visible while pairing | `262032b` |
+| B-012 | wontfix | display | Linux, KWin 6.8.3 | A mirrored evdi output stops receiving commits when the laptop's mode differs from it in both width and height, freezing the stream until the mode changes again (KWin bug) | n/a |
 
 ## Entries
 
@@ -173,6 +174,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Fix: `262032b`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
 - Regression test: manual, checked with `adb screencap` that the pairing code is visible and matches the CLI. Reason no automated test: the app has no Compose UI test harness (Robolectric or instrumentation) yet, and this defect is about rendered colours, so a plain JVM test cannot see it. Adding that harness is worthwhile before the UI grows.
 - Notes: the manifest theme and the Compose theme must agree; the `Surface` keeps rendering correct regardless of the platform window colour.
+
+### B-012: Stream freezes when the mirrored laptop changes to a different aspect ratio
+- Status: wontfix (KWin bug, not LibreTab code)
+- Area: display (compositor interaction)
+- Platform: Linux, KWin 6.8.3 Wayland, Plasma 6.8.3
+- Found: 2026-12-02, by the maintainer while mirroring the laptop to the tablet.
+- Steps to reproduce: mirror eDP-1 (1920x1200) to the evdi output `DVI-I-1` (2000x1200) and stream, then set the laptop to 1920x1080 (or 1280x720).
+- Expected: the tablet follows the desktop at the new resolution.
+- Actual: the tablet keeps the last frame. `libretab status` shows `captured`/`encoded` frozen while the session stays up. Switching the laptop back to 1920x1200 resumes instantly.
+- Evidence: counters sampled either side of the switch; `kscreen-doctor -o` still shows the replica at 2000x1200 with `replication source: 2`; the journal has `kwin_wayland: The main thread was hanging temporarily!` and `Atomic commit failed: EBUSY` at the moment of the switch; the kernel driver marks the full screen dirty on every commit, so minutes with zero grabs prove KWin stopped committing to the output at all. Tried re-arming the evdi update request earlier and grabbing without a grant: neither produces a usable frame.
+- Root cause: KWin's replication path stops committing to the replica when the source and replica differ in both width and height; the mode that triggered the stall is never applied to the replica (no `Notifying mode changed` from evdi), and KWin does not retry the stalled commit. LibreTab has no client-side recovery: evdi only delivers pixels after a compositor commit grants an update.
+- Fix: none possible in LibreTab. Documented the workaround in `docs/DEVELOPMENT.md`: give the virtual output a mode sharing one dimension with the laptop (or use an extended layout). Candidate for an upstream KDE report.
+- Regression test: none; the defect is in the compositor.
+- Notes: measured matrix. Works: 1920x1200 or 1600x1200 against 2000x1200 (same height), 1280x720 against 1280x800 (same width). Freezes: 1920x1080 or 1280x720 against 2000x1200 (both differ). Setting the replica to the source's exact mode restores the stream, but KWin drops the mirror relationship when the replica's mode is changed, so it has to be re-applied.
 
 ## Entry template
 
