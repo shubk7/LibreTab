@@ -27,7 +27,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-006 | fixed | daemon | all | `libretab status` always reported `fake` as the session's display backend | `a021be2` |
 | B-007 | fixed | daemon | all | `libretab status` kept showing the session's starting mode after a compositor mode switch | `a021be2` |
 | B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | `7bfa371` |
-| B-009 | fixed | android | Android | A pairing interrupted after the tablet confirmed left the tablet trusting a host that never stored it, with no way to re-pair from the app | next commit |
+| B-009 | fixed | android | Android | A pairing interrupted after the tablet confirmed left the tablet trusting a host that never stored it, with no way to re-pair from the app | `95c0d03` |
 
 ## Entries
 
@@ -140,7 +140,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: The tablet persists `trusted-host.key` (it confirmed, so it trusts the host), but the daemon never wrote a peer record because it never got `ConfirmPair`. Every later connection makes the tablet send an IK handshake the host cannot decrypt, so both sides log a handshake failure and the tablet never shows the pairing UI again. Clearing app data was the only way out.
 - Evidence: Tablet `files/trusted-host.key` present while the daemon's data directory contained only `host.key`; `libretab pair` reported "pairing failed: peer closed the connection" and logcat showed `LibreTab: Handshake failed` from `TabletIdentity.reconnect`.
 - Root cause: Pairing completes independently on the two sides. The tablet stores the host as soon as the user confirms, while the host stores the tablet only after the CLI answers the prompt, and there is no message that tells the tablet the host finished. Nothing in the app exposes `pairNewHost()`, so the user cannot reset the trust from the UI.
-- Fix: next commit; the app now shows a "Pair new host" action whenever it is not streaming and no code is on screen, which sets `expectPairing` so the next host connection starts a fresh XX pairing. No protocol change. Verified on the Tab S6 Lite: with the host's peer record removed, `libretab pair` failed with "peer closed the connection"; after tapping "Pair new host" the same command paired and streamed.
+- Fix: `95c0d03`; the app now shows a "Pair new host" action whenever it is not streaming and no code is on screen, which sets `expectPairing` so the next host connection starts a fresh XX pairing. No protocol change. Verified on the Tab S6 Lite: with the host's peer record removed, `libretab pair` failed with "peer closed the connection"; after tapping "Pair new host" the same command paired and streamed.
 - Regression test: manual, as above. A protocol-level symmetric confirmation (host tells the tablet it stored the peer before the tablet persists) would remove the window entirely but changes the wire format, so it is tracked as R-014 rather than fixed here.
 - Notes: Also affects any host crash between the tablet's confirmation and `ConfirmPair`. The tablet keeps trusting the old host until it re-pairs, which is the intended behaviour.
 
