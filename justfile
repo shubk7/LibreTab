@@ -23,7 +23,7 @@ check-tools:
 build:
     cargo build --workspace
 
-# Run the host daemon (fake display until the evdi backend lands)
+# Run the host daemon (add --display evdi for a real output)
 daemon *args:
     cargo run -p libretab-daemon -- {{ args }}
 

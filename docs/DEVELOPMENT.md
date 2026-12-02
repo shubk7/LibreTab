@@ -35,7 +35,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 |---|---|
 | `just check-tools` | Verify required/recommended tools are installed |
 | `just build` | `cargo build --workspace` |
-| `just daemon` | Run `libretabd` (fake display until the evdi backend lands); extra args are passed through |
+| `just daemon` | Run `libretabd` (fake display by default); extra args are passed through |
 | `just cli` | Run the `libretab` CLI; extra args are passed through |
 | `just fmt` | Format Rust code |
 | `just lint` | `fmt --check`, clippy (`-D warnings`), `cargo deny check` (+ Kotlin lint later) |
@@ -48,7 +48,6 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just android-test` | Kotlin lint (ktlint, detekt) and JVM unit tests |
 | `just fuzz <target>` | Run a parser fuzz target (needs nightly; `framing` by default) |
 | `just fuzz-smoke` | Short fuzz run of every target; part of `just ci` |
-| `just android` | Build the Android app (debug) |
 | `just ci` | Everything CI runs. Run before every push |
 | `just bench` | Real-hardware benchmarks (stub for now) |
 | `just dist` | Build release bundles: Linux `.tar.gz`, Windows `.zip` (stub for now) |
@@ -58,18 +57,39 @@ Keep this table in sync with the `justfile`. Scripts live under `scripts/`.
 
 ### Running the daemon and CLI
 
+Two terminals. The daemon runs in the foreground and owns the IPC socket; the
+CLI connects to it.
+
+Terminal 1, daemon (leave it running):
+
 ```
-just daemon                              # starts libretabd (fake display until the evdi backend lands)
-just cli status
-just cli devices
-just cli pair                            # shows the 6-digit code, then asks y/N
-just cli connect
-just cli disconnect
-just cli unpair "Galaxy Tab S6 Lite"
-just cli shutdown
+just daemon                              # fake display: generated test pattern
+just daemon -- --display evdi            # real desktop: a second virtual monitor
+                                         # (export LD_LIBRARY_PATH first, see below)
 ```
 
+Terminal 2, CLI:
+
+```
+just cli status                          # daemon, session, paired tablets
+just cli devices                         # tablets visible over ADB
+just cli pair                            # show the code, press y when it matches
+just cli connect                         # start streaming to a paired tablet
+just cli disconnect
+just cli unpair "Galaxy Tab S6 Lite"
+just cli shutdown                        # stop the daemon
+```
+
+Pairing shows a 6-digit code in the CLI and in the Android app; both sides must
+accept (CLI: `y`, app: **Accept**). If the CLI is killed while the app already
+accepted, the tablet is half-paired: tap **Pair new host** in the app and pair
+again (B-009). The app must be open and listening on `localabstract:libretab`
+before `just cli connect`, because the host side dials out over ADB.
+
 `just` passes trailing arguments through after `--`, for example `just cli -- --socket /tmp/libretab.sock status` or `just daemon -- --data-dir /tmp/libretab-data`.
+
+Use a release build for anything timing-related (`cargo build --release`, then
+run `./target/release/libretabd`), because debug builds encode far slower.
 
 `libretabd` stores `host.key` and `peers.bin` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
 
