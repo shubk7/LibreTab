@@ -86,6 +86,11 @@ accepted, the tablet is half-paired: tap **Pair new host** in the app and pair
 again (B-009). The app must be open and listening on `localabstract:libretab`
 before `just cli connect`, because the host side dials out over ADB.
 
+A tablet that already trusts a different host key (reinstalled host, new
+`--data-dir`, or the test directory from a previous session) cannot be
+reconnected: the app shows **Host not trusted**. Tap **Pair new host** there
+and then `pair` again from the host.
+
 `just` passes trailing arguments through after `--`, for example `just cli -- --socket /tmp/libretab.sock status` or `just daemon -- --data-dir /tmp/libretab-data`.
 
 Use a release build for anything timing-related (`cargo build --release`, then

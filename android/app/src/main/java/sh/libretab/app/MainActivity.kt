@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,7 +52,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         link = LinkController(this)
         setContent {
-            MaterialTheme {
+            LibreTabTheme {
                 MainScreen(link)
             }
         }
@@ -129,7 +130,14 @@ fun MainScreen(link: LinkController) {
             return@Box
         }
 
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // targetSdk 35 draws edge-to-edge, so the header would sit
+                // under the clock without the status-bar inset (B-011).
+                .systemBarsPadding()
+                .padding(16.dp),
+        ) {
             Text("LibreTab", style = MaterialTheme.typography.titleLarge)
             Spacer(modifier = Modifier.height(8.dp))
             Text(state.status, style = MaterialTheme.typography.bodyMedium)

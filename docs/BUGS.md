@@ -29,6 +29,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | `7bfa371` |
 | B-009 | fixed | android | Android | A pairing interrupted after the tablet confirmed left the tablet trusting a host that never stored it, with no way to re-pair from the app | `95c0d03` |
 | B-010 | fixed | android | Android | While streaming, the video was a rescaled copy squeezed under the app header and the system bars instead of filling the panel | `65a5bd8` |
+| B-011 | fixed | android | Android | The app drew its status text and pairing code in near-black on the dark window, so only the buttons were visible while pairing | `PENDING` |
 
 ## Entries
 
@@ -158,6 +159,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Fix: `65a5bd8`; while streaming, the activity hides the system bars (swipe reveals them), the header is replaced by a small translucent "Disconnect" button over the video, and the back gesture disconnects instead of leaving the app. The `SurfaceView` stays mounted for the activity's lifetime so the decoder is not recreated on state changes.
 - Regression test: manual; verified with `adb screencap` that the mirrored desktop fills 2000x1200 with no app or system chrome, and that disconnecting restores the header and the bars.
 - Notes: Aspect ratio is still whatever the surface has; a stream whose mode differs from the panel is stretched rather than letterboxed. Worth handling when the host stops always offering the panel's native mode.
+
+### B-011: Pairing screen was black except for the buttons
+- Status: fixed
+- Area: android
+- Platform: Android (Tab S6 Lite, Android 16, targetSdk 35)
+- Found: 2026-12-02, by the maintainer while pairing the first time on the real tablet.
+- Steps to reproduce: Install the debug APK, open the app, tap **Pair new host**, then run `libretab pair` on the host.
+- Expected: the status line, "Compare this code with the host:" and the 6-digit code visible, so the two screens can be compared.
+- Actual: the screen was black apart from the **Codes match** and **Reject** buttons; the code and every label were invisible. The code could only be recovered from the host CLI.
+- Evidence: `adb exec-out screencap` before and after the fix; logcat showed `Handshake failed / v1=protocol error: handshake failed: input error` when a host with an unknown key tried to reconnect.
+- Root cause: the activity uses the platform `Theme.Material.NoActionBar`, whose window background is dark, while Compose's plain `MaterialTheme {}` is the *light* colour scheme. Text therefore used `onBackground` (near-black) on a near-black window; the buttons stayed visible because they paint their own container colour. Separately, targetSdk 35 draws edge-to-edge, so the header sat under the status-bar clock.
+- Fix: `PENDING`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
+- Regression test: manual, checked with `adb screencap` that the pairing code is visible and matches the CLI. Reason no automated test: the app has no Compose UI test harness (Robolectric or instrumentation) yet, and this defect is about rendered colours, so a plain JVM test cannot see it. Adding that harness is worthwhile before the UI grows.
+- Notes: the manifest theme and the Compose theme must agree; the `Surface` keeps rendering correct regardless of the platform window colour.
 
 ## Entry template
 

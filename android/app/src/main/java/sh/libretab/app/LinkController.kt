@@ -175,8 +175,9 @@ class LinkController(context: Context) {
             }
         }
 
+        val pairing = expectPairing || identity.trustedHostKey() == null
         try {
-            if (expectPairing || identity.trustedHostKey() == null) {
+            if (pairing) {
                 expectPairing = false
                 val pending = identity.pair(fd, LinkRole.RESPONDER)
                 this.pending = pending
@@ -188,7 +189,19 @@ class LinkController(context: Context) {
                 startSession(identity.reconnect(fd, LinkRole.RESPONDER))
             }
         } catch (e: Exception) {
-            reportError("Handshake failed", e)
+            if (pairing) {
+                reportError("Pairing failed", e)
+            } else {
+                // The usual cause of a failing IK handshake is a host key this
+                // tablet has never stored (reinstalled host, new data dir).
+                // Noise gives no reason the user could act on, so point at the
+                // re-pair button instead of showing the raw error.
+                Log.w(TAG, "reconnect failed", e)
+                state.value = LinkState(
+                    status = "Host not trusted",
+                    detail = "Tap Pair new host, then pair again from the computer",
+                )
+            }
         }
     }
 
