@@ -68,26 +68,46 @@ directory) is opened fullscreen in the host browser. The page shows the host
 wall clock with milliseconds, so the tablet displays the same clock one encode
 and one decode later. A phone photo of both screens in the same frame then
 reads the host time and the tablet time directly; the difference is the
-glass-to-glass latency. Three photos, taken a few seconds apart, all with
-sharp digits:
+glass-to-glass latency.
+
+The setup matters, and the first attempt got three things wrong:
+
+- **Refresh rate.** A 165 Hz panel shows a frame up to 6 ms newer than the
+  60 Hz evdi snapshot being encoded, and the tablet shows one of those 60 Hz
+  frames, so every reading is inflated by `delta_tablet - delta_host` (about
+  +5 ms on average, up to +17 ms). Both outputs now run at 60 Hz.
+- **Scale.** At 110% the host logical desktop is 1746x1091, so KWin rescales
+  it into the 2000x1200 evdi buffer with llvmpipe. Both outputs now use scale
+  1.0, so the only scaling is the aspect-ratio fit of 1920x1200 onto 2000x1200.
+- **Fullscreen.** The app's own header plus the Android status and nav bars
+  shrank the video surface to roughly 2000x950, so the stream was a rescaled
+  copy of the desktop. The app now hides the system bars and the header while
+  streaming, and the surface is the full 2000x1200 panel (B-010).
+
+Five photos in that configuration, all with sharp digits:
 
 | Photo | Host | Tablet | Difference |
 |---|---|---|---|
-| 4 | 12:44:38.100 | 12:44:38.021 | 79 ms |
-| 5 | 12:44:41.696 | 12:44:41.627 | 69 ms |
-| 6 | 12:44:44.839 | 12:44:44.766 | 73 ms |
+| 1 | 14:10:05.491 | 14:10:05.408 | 83 ms |
+| 2 | 14:10:02.558 | 14:10:02.524 | 34 ms |
+| 3 | 14:09:29.790 | 14:09:29.725 | 65 ms |
+| 4 | 14:09:32.567 | 14:09:32.492 | 75 ms |
+| 5 | 14:09:25.658 | 14:09:25.625 | 33 ms |
 
-**Glass-to-glass latency is 69-79 ms (median ~73 ms) at 2000x1200, 60 Hz,
-NVENC, release builds on both ends.** Three earlier photos of the same setup
-with a dark page (long camera exposure, blurred millisecond digits) suggested
-55-115 ms; the bright page gives readable digits and is the method to repeat.
+**Glass-to-glass latency is 33-83 ms, median ~65-75 ms (2-5 frames of 60 Hz)**
+at 2000x1200, NVENC, release builds on both ends. The spread is real, not
+camera error: the end-to-end stream runs at 45-55 fps, so one source frame is
+18-22 ms, and the frame the tablet is showing at any instant lands anywhere in
+that window depending on where the capture/encode and decode/render queues sit.
+The earlier 69-79 ms figure came from the 165 Hz / 110% setup and is
+superseded; it is close to the median by coincidence.
 
-Where the time goes: ~7-9 ms host encode, ~10-16 ms tablet decode
+Where the time goes: ~6-9 ms host encode, ~10-16 ms tablet decode
 input->output, and one 16.7 ms frame each for host composition and tablet
-scanout. The rest is frame buffering at the capture/encode and
-decode/render boundaries. The host capture rate is the limiting factor: KWin
-composites the evdi output with llvmpipe (S1), which holds the stream at
-~44-58 fps rather than 60, and that queueing shows up as latency.
+scanout, which already accounts for the ~33 ms floor. Everything above that is
+queueing. The host capture rate is the limiting factor: KWin composites the
+evdi output with llvmpipe (S1), which holds the stream at 45-58 fps rather
+than 60, so the source cadence itself is a frame or more of jitter.
 
 ## Recommendation
 
@@ -97,10 +117,16 @@ Keep `MediaCodec` + `SurfaceView`. Next steps, in order of expected win:
 2. Try `MediaFormat.KEY_PRIORITY = 0` (real-time priority) and re-measure;
    the low-latency feature flag is not available here.
 3. Attack the host capture rate (KWin's software compositing of the evdi
-   output), since it currently caps the stream at ~44-58 fps and contributes
-   queueing delay. This is now the largest single lever left.
-4. ~~Measure glass-to-glass latency~~ Done: 69-79 ms; repeat the photo method
-   after any pipeline change.
+   output), since it caps the stream at 45-58 fps, sets the jitter floor and
+   contributes queueing delay. This is now the largest single lever left.
+4. Replace the photo method with a timestamp-based one before quoting a
+   single number: the frame header already carries `pts_us`, so logging the
+   host wall clock once per session and the tablet's display time per frame
+   would give a per-frame distribution instead of five samples.
+5. ~~Measure glass-to-glass latency~~ Done: 33-83 ms, median ~65-75 ms.
+
+Not covered: Exynos vs Snapdragon differences, other tablets, 60 Hz sustained
+with a busy desktop, and power/thermal behavior over long sessions.
 
 Not covered: Exynos vs Snapdragon differences, other tablets, 60 Hz sustained
 with a busy desktop, and power/thermal behavior over long sessions.

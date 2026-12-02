@@ -28,7 +28,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-007 | fixed | daemon | all | `libretab status` kept showing the session's starting mode after a compositor mode switch | `a021be2` |
 | B-008 | fixed | encoding | Linux/NVENC | Recreating the encoder at a new mode crashed the NVENC driver thread | `7bfa371` |
 | B-009 | fixed | android | Android | A pairing interrupted after the tablet confirmed left the tablet trusting a host that never stored it, with no way to re-pair from the app | `95c0d03` |
-| B-010 | fixed | android | Android | While streaming, the video was a rescaled copy squeezed under the app header and the system bars instead of filling the panel | next commit |
+| B-010 | fixed | android | Android | While streaming, the video was a rescaled copy squeezed under the app header and the system bars instead of filling the panel | `65a5bd8` |
 
 ## Entries
 
@@ -155,7 +155,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: The app header, the Android status bar and the nav bar shrank the `SurfaceView` to roughly 2000x950, so `SurfaceFlinger` rescaled and slightly stretched the stream, and the desktop was letterboxed. The measurement photos showed the app chrome and the system bars inside the mirrored area.
 - Evidence: `adb exec-out screencap` while streaming showed the header, the status bar and the nav bar around a ~2000x950 video area; `dumpsys` reported the full 2000x1200 panel.
 - Root cause: `MainScreen` always composed a status column above the video, and the activity never hid the system bars. For a secondary-display app the video is the whole UI.
-- Fix: next commit; while streaming, the activity hides the system bars (swipe reveals them), the header is replaced by a small translucent "Disconnect" button over the video, and the back gesture disconnects instead of leaving the app. The `SurfaceView` stays mounted for the activity's lifetime so the decoder is not recreated on state changes.
+- Fix: `65a5bd8`; while streaming, the activity hides the system bars (swipe reveals them), the header is replaced by a small translucent "Disconnect" button over the video, and the back gesture disconnects instead of leaving the app. The `SurfaceView` stays mounted for the activity's lifetime so the decoder is not recreated on state changes.
 - Regression test: manual; verified with `adb screencap` that the mirrored desktop fills 2000x1200 with no app or system chrome, and that disconnecting restores the header and the bars.
 - Notes: Aspect ratio is still whatever the surface has; a stream whose mode differs from the panel is stretched rather than letterboxed. Worth handling when the host stops always offering the panel's native mode.
 
