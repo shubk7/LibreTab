@@ -78,7 +78,15 @@ just cli connect                         # start streaming to a paired tablet
 just cli disconnect
 just cli unpair "Galaxy Tab S6 Lite"
 just cli shutdown                        # stop the daemon
+just cli doctor                          # check modules, permissions, ADB, store
 ```
+
+`doctor` works without the daemon and changes nothing: it reports the session
+type and compositor, the evdi module and whether this user can add nodes,
+`libevdi`, DRM nodes and their readability, the data directory permissions,
+whether the daemon is running, and whether ADB sees a tablet. Every failure
+names the fix, and the command exits non-zero if anything blocking is wrong,
+so it is the first thing to run when a stream will not start.
 
 Pairing shows a 6-digit code in the CLI and in the Android app; both sides must
 accept (CLI: `y`, app: **Accept**). If the CLI is killed while the app already

@@ -1,5 +1,7 @@
 //! `libretab` command-line client for `libretabd`.
 
+mod doctor;
+
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -96,6 +98,7 @@ fn run() -> Result<(), String> {
             print_response(call(socket, IpcRequest::Unpair { selector })?)
         }
         "shutdown" => print_response(call(socket, IpcRequest::Shutdown)?),
+        "doctor" => doctor::run(socket),
         other => Err(format!(
             "unknown command {other:?}\nrun `libretab --help` for the command list"
         )),
@@ -329,6 +332,7 @@ fn print_usage() {
         "  disconnect            end the active session\n",
         "  unpair <SELECTOR>     forget a tablet (name, serial, key or prefix)\n",
         "  shutdown              stop libretabd\n",
+        "  doctor                check the host environment (modules, permissions, ADB)\n",
         "\n",
         "Options:\n",
         "  --socket <PATH>       daemon IPC socket (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n",
