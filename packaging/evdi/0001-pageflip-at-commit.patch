@@ -1,0 +1,30 @@
+diff --git a/module/evdi_painter.c b/module/evdi_painter.c
+index 2212dce..fc081fc 100644
+--- a/module/evdi_painter.c
++++ b/module/evdi_painter.c
+@@ -729,12 +729,19 @@ void evdi_painter_set_vblank(
+ 
+ 		evdi_painter_send_vblank(painter);
+ 
+-		if (painter->num_dirts > 0 && painter->is_connected) {
+-			painter->crtc = crtc;
+-			painter->vblank = vblank;
+-		} else {
+-			evdi_send_vblank(crtc, vblank);
+-		}
++		/* LibreTab: complete the page flip at commit instead of deferring
++		 * it until the client copies the framebuffer in grabpix. KWin
++		 * schedules the next frame one vblank after the flip timestamp,
++		 * so the deferred flip adds the copy (~2.5 ms) to every frame
++		 * interval and caps a 60 Hz output at ~50 fps. Sending it here
++		 * lets the copy overlap the following frame.
++		 *
++		 * The trade-off is that the compositor may reuse the scanout
++		 * buffer while the client is copying it. The copy is much
++		 * shorter than a frame interval, so this has not been observed;
++		 * it is still a deliberate deviation from upstream.
++		 */
++		evdi_send_vblank(crtc, vblank);
+ 
+ 		painter_unlock(painter);
+ 	} else {

@@ -113,11 +113,12 @@ stream interval, using the capture timestamps. A 65 Hz capture yields exactly
 gate is required before the patch can ship: without it the host would send
 ~65 fps into a stream whose `StartDisplay` mode says 60 Hz.
 
-The patch is currently a scratch build under
-`~/.local/share/libretab/evdi-flip/`, not committed. Carrying it needs a
-packaging decision (vendor the patch, document a DKMS patch, or upstream it).
-The no-patch alternative is a 72 Hz virtual mode plus the same gate, which
-needs the capture/stream mode split from ADR-0026.
+The patch is vendored in `packaging/evdi/` and built with `just evdi-patch`
+(ADR-0027). It stays opt-in: stock evdi keeps working at ~50 fps, and the
+README documents the scanout-buffer trade-off and the version pin. The
+no-patch alternative (a higher-refresh virtual mode plus the same gate) is not
+planned because KWin composites evdi with llvmpipe and the extra mode is
+user-visible.
 
 ## Reproduce
 

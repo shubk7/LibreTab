@@ -66,6 +66,10 @@ evdi-test:
 evdi-rate *args:
     cargo run --release -p libretab-display --example evdi_rate -- {{ args }}
 
+# Build the pageflip-at-commit evdi module + libevdi (opt-in, see packaging/evdi/README.md)
+evdi-patch *args:
+    @bash scripts/evdi/build-patched.sh {{ args }}
+
 # Build the Rust shared library and generate the Kotlin bindings (default arm64-v8a)
 android-rust *abis:
     bash scripts/android/build-rust.sh {{ abis }}

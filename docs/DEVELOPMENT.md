@@ -46,6 +46,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just sim` | Integration tests against the simulated tablet |
 | `just evdi-test` | Tier 2: create an evdi output and capture frames on the real desktop (needs the module loaded; not part of CI) |
 | `just evdi-rate` | Tier 3: measure the compositor's commit cadence on an evdi output (release build; needs the module loaded and a mirrored/moving desktop) |
+| `just evdi-patch` | Build the pageflip-at-commit evdi module and libevdi from the vendored patch (opt-in; loading it needs root) |
 | `just android-rust` | Build `liblibretab_android.so` and generate the UniFFI Kotlin bindings (extra ABIs as arguments, e.g. `just android-rust arm64-v8a x86_64`) |
 | `just android` | Build the Android debug APK (runs `android-rust` first) |
 | `just android-test` | Kotlin lint (ktlint, detekt) and JVM unit tests |
@@ -158,6 +159,16 @@ just daemon -- --display evdi
 `initial_device_count=1` pre-creates a node, because creating one at runtime needs root (`/sys/devices/evdi/add` is `0600 root:root`); systemd-logind then grants the seat user access to `/dev/dri/cardN`. The packaging decision for this is still open (R-013).
 
 `kscreen-doctor -o` shows the new `DVI-I-1` output with the tablet's modes while a session is connected. Unload with `sudo rmmod evdi` when done.
+
+Stock evdi caps a 60 Hz output at ~50 fps (ADR-0026). To reach 60 fps, build the vendored pageflip-at-commit patch instead:
+
+```
+just evdi-patch
+sudo insmod target/evdi-patched/module/evdi.ko initial_device_count=1
+export LD_LIBRARY_PATH=$PWD/target/evdi-patched/library
+```
+
+`packaging/evdi/README.md` explains what the patch changes, the scanout-buffer risk and how to remove it (ADR-0027). The daemon must use `libevdi` from the same build as the module.
 
 Mirroring has a KWin 6.8.3 caveat (B-012): if the mirrored laptop output switches to a mode whose width *and* height both differ from the evdi output's mode (for example 1920x1080 or 1280x720 while the virtual output is 2000x1200), KWin stops committing frames to the virtual output and the stream freezes until the mode changes again. Modes that share one dimension keep working (1920x1200 or 1600x1200 against 2000x1200, 1280x720 against 1280x800). For mirroring, give the virtual output a matching mode in the display settings, or use an extended layout instead.
 

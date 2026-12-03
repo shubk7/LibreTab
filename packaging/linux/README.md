@@ -33,6 +33,9 @@ systemctl --user enable --now libretab.service
 - The `evdi` kernel module and its `libevdi.so.1` library, installed from your
   distribution as a DKMS module. LibreTab does not bundle them (they are
   kernel modules).
+- Optional, for 60 fps at 60 Hz: the vendored pageflip-at-commit evdi patch
+  (`packaging/evdi/README.md`, built with `just evdi-patch`). Stock evdi
+  commits at ~50 fps on KWin; the patch is opt-in.
 - A tablet running the LibreTab Android app.
 
 Load evdi with at least one pre-created node, because creating one at runtime
