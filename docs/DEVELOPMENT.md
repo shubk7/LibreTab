@@ -14,6 +14,7 @@ Install (Arch/CachyOS names, verify):
 
 - Toolchain: `rustup` (stable, plus `clippy`, `rustfmt`), `just`, `git`, `github-cli` (`gh`), `cargo-deny`, `cargo-audit`, `cargo-nextest`, `cargo-fuzz` (needs nightly), `cargo-ndk`. Run `just check-tools` to see what is missing.
 - Media: `ffmpeg` (with NVENC/VAAPI/QSV) plus its development headers (the `ffmpeg` package on Arch; `libavcodec-dev`, `libavformat-dev`, `libavutil-dev` on Debian/Ubuntu), `clang`/`libclang` for bindgen, `libva`, `libva-utils` (`vainfo`), Nvidia driver, `intel-media-driver`. The encoder backend is feature-gated; `just lint` uses `--all-features` and `libretabd` enables it by default, so both need the headers. Build the daemon with `--no-default-features` for a protocol-only binary.
+- Dashboard: `fontconfig` (the `fontconfig` package on Arch, `libfontconfig1-dev` on Debian/Ubuntu) because Slint's renderer links it; run the dashboard with `just gui`.
 - Display/input/media: `evdi-dkms`, `v4l2loopback-dkms`, `pipewire`, `wireplumber`. Check kernel headers match the running kernel.
 - Android: Android Studio or command-line SDK, NDK, `android-tools` (`adb`), JDK 17+.
 - Optional: `qemu`, `libvirt`, `virt-manager`, `edk2-ovmf`, `swtpm` for the VM harness.

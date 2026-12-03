@@ -43,7 +43,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libavcodec-dev libavformat-dev libavutil-dev libclang-dev clang
+            libavcodec-dev libavformat-dev libavutil-dev libclang-dev clang \
+            libfontconfig1-dev
 
       - name: Formatting
         run: cargo fmt --all -- --check
@@ -85,7 +86,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libavcodec-dev libavformat-dev libavutil-dev libclang-dev clang
+            libavcodec-dev libavformat-dev libavutil-dev libclang-dev clang \
+            libfontconfig1-dev
 
       # dist.sh extracts the finished archive and runs the CLI and both
       # install scripts from inside it before declaring success.

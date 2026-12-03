@@ -30,6 +30,12 @@ if pkg-config --exists libavcodec 2>/dev/null; then
 else
   printf '  MISSING  %-14s (%s) -> %s\n' "ffmpeg-dev" "optional" "sudo pacman -S ffmpeg (development headers)"
 fi
+# Slint's femtovg renderer links fontconfig when it builds the dashboard.
+if pkg-config --exists fontconfig 2>/dev/null; then
+  printf '  ok       %-14s %s\n' "fontconfig" "$(pkg-config --modversion fontconfig)"
+else
+  printf '  MISSING  %-14s (%s) -> %s\n' "fontconfig" "optional" "sudo pacman -S fontconfig (needs fontconfig.pc to build libretab-gui)"
+fi
 check cargo-nextest optional "cargo install cargo-nextest --locked"
 check cargo-deny    optional "cargo install cargo-deny --locked"
 check cargo-audit   optional "cargo install cargo-audit --locked"
