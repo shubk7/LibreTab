@@ -5,7 +5,7 @@
 // The window itself holds no state beyond the values pushed by the worker
 // thread in main.rs, so a daemon restart cannot leave stale rows behind.
 
-import { Button, ScrollView, SpinBox } from "std-widgets.slint";
+import { Button, Palette, ScrollView, SpinBox } from "std-widgets.slint";
 
 export struct DeviceRow {
     serial: string,
@@ -28,39 +28,63 @@ export struct StageRow {
     p95: string,
 }
 
+// Colour roles for the cards and status text.
+//
+// The widgets themselves take their colours from the desktop's Slint style,
+// so the surrounding layout has to follow the same light/dark scheme instead
+// of hardcoding a white card: with KDE's dark colour scheme the previous
+// white-on-white text was unreadable.
+global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> text: Palette.foreground;
+    out property <color> muted: Palette.foreground.with-alpha(0.7);
+    out property <color> surface: Palette.alternate-background;
+    out property <color> border: Palette.border;
+    out property <color> positive: dark ? #4ade80 : #15803d;
+    out property <color> negative: dark ? #f87171 : #b91c1c;
+    out property <color> info-surface: dark ? #10251a : #f0fdf4;
+    out property <color> info-border: dark ? #14532d : #bbf7d0;
+    out property <color> info-text: dark ? #86efac : #166534;
+    out property <color> error-surface: dark ? #2a1414 : #fef2f2;
+    out property <color> error-border: dark ? #7f1d1d : #fecaca;
+    out property <color> error-text: dark ? #fca5a5 : #991b1b;
+    out property <color> attention-surface: dark ? #2a2410 : #fffbeb;
+    out property <color> attention-border: dark ? #a16207 : #fcd34d;
+}
+
 component Caption inherits Text {
-    color: #6b7280;
+    color: Theme.muted;
     font-size: 12px;
     horizontal-alignment: left;
     wrap: word-wrap;
 }
 
 component Body inherits Text {
-    color: #1f2933;
+    color: Theme.text;
     font-size: 13px;
     horizontal-alignment: left;
     wrap: word-wrap;
 }
 
 component Heading inherits Text {
-    color: #374151;
+    color: Theme.text;
     font-size: 13px;
     font-weight: 700;
     horizontal-alignment: left;
 }
 
 component Panel inherits Rectangle {
-    background: #ffffff;
+    background: Theme.surface;
     border-radius: 8px;
     border-width: 1px;
-    border-color: #dfe3e8;
+    border-color: Theme.border;
 }
 
 export component AppWindow inherits Window {
     title: "LibreTab";
     width: 860px;
     height: 720px;
-    background: #f3f4f6;
+    background: Palette.background;
     default-font-size: 13px;
 
     // Daemon connection and summary.
@@ -117,11 +141,11 @@ export component AppWindow inherits Window {
                 Heading {
                     text: "LibreTab";
                     font-size: 20px;
-                    color: #111827;
+                    color: Theme.text;
                 }
                 Text {
                     text: root.state-text;
-                    color: root.daemon-running ? #15803d : #b91c1c;
+                    color: root.daemon-running ? Theme.positive : Theme.negative;
                     font-weight: 600;
                     horizontal-alignment: left;
                 }
@@ -145,14 +169,14 @@ export component AppWindow inherits Window {
         }
 
         if root.message != "" : Panel {
-            background: root.message-is-error ? #fef2f2 : #f0fdf4;
-            border-color: root.message-is-error ? #fecaca : #bbf7d0;
+            background: root.message-is-error ? Theme.error-surface : Theme.info-surface;
+            border-color: root.message-is-error ? Theme.error-border : Theme.info-border;
             min-height: 36px;
             VerticalLayout {
                 padding: 8px;
                 Body {
                 text: root.message;
-                color: root.message-is-error ? #991b1b : #166534;
+                color: root.message-is-error ? Theme.error-text : Theme.info-text;
                 vertical-alignment: center;
                 }
             }
@@ -160,8 +184,8 @@ export component AppWindow inherits Window {
 
         // Pairing code ------------------------------------------------------
         if root.pairing : Panel {
-            background: #fffbeb;
-            border-color: #fcd34d;
+            background: Theme.attention-surface;
+            border-color: Theme.attention-border;
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
@@ -175,7 +199,7 @@ export component AppWindow inherits Window {
                     font-size: 34px;
                     font-weight: 800;
                     letter-spacing: 8px;
-                    color: #111827;
+                    color: Theme.text;
                     horizontal-alignment: center;
                 }
                 HorizontalLayout {

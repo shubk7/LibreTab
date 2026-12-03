@@ -31,6 +31,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-010 | fixed | android | Android | While streaming, the video was a rescaled copy squeezed under the app header and the system bars instead of filling the panel | `65a5bd8` |
 | B-011 | fixed | android | Android | The app drew its status text and pairing code in near-black on the dark window, so only the buttons were visible while pairing | `262032b` |
 | B-012 | wontfix | display | Linux, KWin 6.8.3 | A mirrored evdi output stops receiving commits when the laptop's mode differs from it in both width and height, freezing the stream until the mode changes again (KWin bug) | n/a |
+| B-013 | fixed | gui | Linux (KDE) | The dashboard hardcoded light card colours, so with a dark Plasma scheme its labels, SpinBox values and buttons were white on white and invisible | this commit |
 
 ## Entries
 
@@ -174,6 +175,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Fix: `262032b`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
 - Regression test: manual, checked with `adb screencap` that the pairing code is visible and matches the CLI. Reason no automated test: the app has no Compose UI test harness (Robolectric or instrumentation) yet, and this defect is about rendered colours, so a plain JVM test cannot see it. Adding that harness is worthwhile before the UI grows.
 - Notes: the manifest theme and the Compose theme must agree; the `Surface` keeps rendering correct regardless of the platform window colour.
+
+### B-013: Dashboard text was white on white with a dark desktop colour scheme
+- Status: fixed
+- Area: gui
+- Platform: Linux (KDE Plasma, dark colour scheme)
+- Found: 2026-12-03, commit `2721871`, by manual (window capture while smoke-testing the settings panel).
+- Steps to reproduce: Run `libretab-gui` on a Plasma session using a dark colour scheme (Breeze Dark), with or without the daemon.
+- Expected: readable labels, values and buttons in both light and dark schemes.
+- Actual: the cards and window stayed light (`#f3f4f6`/`#ffffff`) while the std-widgets text and the Slint StyleMetrics colours followed the dark scheme, so headings were light grey, the SpinBox values were invisible and the buttons looked empty. The session was still usable with a light scheme only.
+- Evidence: `spectacle --activewindow` capture before the fix showed empty SpinBoxes and blank buttons on white cards; the same capture after the fix shows dark cards, visible values and normal buttons.
+- Root cause: `ui/app.slint` hardcoded a light palette, including `#1f2933` body text, while the Slint widgets derive their foreground from the desktop scheme reported through winit. On a dark desktop the two disagreed.
+- Fix: this commit; colours now come from Slint's `Palette` (`background`, `alternate-background`, `foreground`, `border`) and a small `Theme` global supplies light/dark variants for the semantic status, info, error and pairing colours.
+- Regression test: none automated. Reason: the repository has no GUI rendering test harness, and the defect is about resolved colours at render time, so a plain Rust test cannot see it. Checked by capturing the active window in the maintainer's dark Plasma session.
+- Notes: the same reasoning as B-011 on Android: any fixed palette must agree with the widget style. If the dashboard later ships its own widgets, keep using `Palette` roles rather than literals.
 
 ### B-012: Stream freezes when the mirrored laptop changes to a different aspect ratio
 - Status: wontfix (KWin bug, not LibreTab code)
