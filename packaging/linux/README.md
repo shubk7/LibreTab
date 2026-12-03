@@ -6,7 +6,10 @@ This bundle contains the host side of LibreTab:
 |---|---|
 | `bin/libretabd` | the daemon: virtual display, encoder, encryption, pairing store |
 | `bin/libretab` | the CLI: `status`, `devices`, `pair`, `connect`, `disconnect`, `doctor` |
+| `bin/libretab-gui` | the dashboard: devices, pairing, live status |
 | `lib/systemd/user/libretab.service` | user unit that runs `libretabd --display evdi` |
+| `share/applications/libretab.desktop` | menu entry for the dashboard |
+| `share/icons/hicolor/scalable/apps/libretab.svg` | dashboard icon |
 | `install.sh`, `uninstall.sh` | copy/remove the files above under a prefix |
 
 ## Install
@@ -53,10 +56,15 @@ failure names the fix.
 
 ```
 libretabd --display evdi      # terminal 1: keeps the IPC socket open
-libretab pair                 # terminal 2: six-digit code on both screens
+libretab-gui                  # terminal 2: dashboard (or launch it from the menu)
+libretab pair                 # ... or pair from the CLI
 libretab connect              # start streaming to a paired tablet
 libretab status               # session, pipeline counters, latency
 ```
+
+The dashboard refreshes once a second and works with or without a running
+daemon; use it for devices, pairing (it shows the six-digit code) and live
+pipeline timings.
 
 `libretab doctor` works without the daemon. Logs go to stderr; set `RUST_LOG`
 for more detail (never contains keys or pairing codes).

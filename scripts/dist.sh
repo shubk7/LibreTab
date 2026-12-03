@@ -2,8 +2,8 @@
 # Build the Linux release bundle into dist/ (layout: docs/PLATFORMS.md).
 #
 # Only the pieces that exist today are included: the daemon, the CLI, the
-# systemd user unit and the install/uninstall scripts. libretab-gui, the udev
-# rules and the desktop entry join the bundle with their milestones.
+# dashboard, the systemd user unit, a desktop entry and the install/uninstall
+# scripts. The udev rules (input) join the bundle with their milestone.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -27,14 +27,19 @@ stage="dist/${name}"
 archive="dist/${name}.tar.gz"
 
 echo "dist: building release binaries for ${target}"
-cargo build --locked --release -p libretab-daemon -p libretab-cli
+cargo build --locked --release -p libretab-daemon -p libretab-cli -p libretab-gui
 
 echo "dist: staging ${stage}"
 rm -rf "$stage"
 install -Dm755 target/release/libretabd "$stage/bin/libretabd"
 install -Dm755 target/release/libretab "$stage/bin/libretab"
+install -Dm755 target/release/libretab-gui "$stage/bin/libretab-gui"
 install -Dm644 packaging/linux/libretab.service \
   "$stage/lib/systemd/user/libretab.service"
+install -Dm644 packaging/linux/libretab.desktop \
+  "$stage/share/applications/libretab.desktop"
+install -Dm644 packaging/linux/libretab.svg \
+  "$stage/share/icons/hicolor/scalable/apps/libretab.svg"
 install -Dm755 packaging/linux/install.sh "$stage/install.sh"
 install -Dm755 packaging/linux/uninstall.sh "$stage/uninstall.sh"
 install -Dm644 packaging/linux/README.md "$stage/README.md"
@@ -49,7 +54,10 @@ listing=$(tar -tzf "$archive")
 for path in \
   bin/libretabd \
   bin/libretab \
+  bin/libretab-gui \
   lib/systemd/user/libretab.service \
+  share/applications/libretab.desktop \
+  share/icons/hicolor/scalable/apps/libretab.svg \
   install.sh \
   uninstall.sh \
   README.md \
@@ -66,6 +74,7 @@ smoke=$(mktemp -d)
 trap 'rm -rf "$smoke"' EXIT
 tar -xzf "$archive" -C "$smoke"
 "$smoke/$name/bin/libretab" --help >/dev/null
+"$smoke/$name/bin/libretab-gui" --help >/dev/null
 "$smoke/$name/install.sh" --help >/dev/null
 "$smoke/$name/uninstall.sh" --help >/dev/null
 

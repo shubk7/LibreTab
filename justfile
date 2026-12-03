@@ -31,6 +31,10 @@ daemon *args:
 cli *args:
     cargo run -p libretab-cli -- {{ args }}
 
+# Run the Slint dashboard against a running daemon
+gui *args:
+    cargo run -p libretab-gui -- {{ args }}
+
 # Format all Rust code
 fmt:
     cargo fmt --all

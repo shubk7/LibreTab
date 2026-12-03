@@ -33,6 +33,12 @@ allow = [
     # file-level copyleft, and its section 3.3 explicitly allows secondary
     # licensing under the GPL. Used unmodified as a build/runtime dependency.
     "MPL-2.0",
+    # Permissive licenses from the Slint dashboard's dependency graph
+    # (winit/arboard, tiny-skia, resvg and friends). All GPLv3-compatible:
+    # none add terms beyond attribution.
+    "BSD-2-Clause",
+    "BSL-1.0",
+    "Zlib",
 ]
 
 [bans]

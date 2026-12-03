@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=LibreTab
+GenericName=Tablet as a second screen
+Comment=Use an Android tablet as a display, with touch and pen input
+Exec=@PREFIX@/bin/libretab-gui
+TryExec=@PREFIX@/bin/libretab-gui
+Icon=libretab
+Terminal=false
+Categories=Utility;System;
+Keywords=tablet;display;second-screen;stream;pen;
+StartupNotify=true

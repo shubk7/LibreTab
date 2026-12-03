@@ -38,6 +38,16 @@ zeroize = "1.8"
 hkdf = "0.12"
 sha2 = "0.10"
 
+# Dashboard (Slint). ADR-0009; GPLv3-compatible licensing in deny.toml.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "compat-1-2",
+    "accessibility",
+] }
+slint-build = "1.19"
+
 # Testing.
 hex = "0.4"
 

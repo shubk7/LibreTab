@@ -37,6 +37,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just build` | `cargo build --workspace` |
 | `just daemon` | Run `libretabd` (fake display by default); extra args are passed through |
 | `just cli` | Run the `libretab` CLI; extra args are passed through |
+| `just gui` | Run the Slint dashboard; extra args are passed through |
 | `just fmt` | Format Rust code |
 | `just lint` | `fmt --check`, clippy (`-D warnings`), `cargo deny check` (+ Kotlin lint later) |
 | `just test` | Unit and integration tests (`cargo nextest`), including the daemon flow against the simulated tablet |
@@ -80,6 +81,11 @@ just cli unpair "Galaxy Tab S6 Lite"
 just cli shutdown                        # stop the daemon
 just cli doctor                          # check modules, permissions, ADB, store
 ```
+
+Terminal 2 can instead run `just gui`: the dashboard shows the same daemon
+state, pairs a tablet from a list, and prints the six-digit code with
+Accept/Reject buttons. It refreshes once a second and works without a running
+daemon.
 
 `doctor` works without the daemon and changes nothing: it reports the session
 type and compositor, the evdi module and whether this user can add nodes,
@@ -215,7 +221,7 @@ Whoever hits a missing or wrong step adds or fixes the recipe/script in the same
 
 ## Releases
 
-- Linux: `.tar.gz` bundle, built by `just dist` (`scripts/dist.sh`) and attached to every CI run. It contains the daemon, the CLI, a systemd user unit and `install.sh`/`uninstall.sh`; the dashboard, desktop entry and udev rules join with their milestones.
+- Linux: `.tar.gz` bundle, built by `just dist` (`scripts/dist.sh`) and attached to every CI run. It contains the daemon, the CLI, the dashboard, a systemd user unit, a desktop entry with its icon, and `install.sh`/`uninstall.sh`; the udev rules join with the input milestone.
 - Windows: `.zip` bundle and the GitHub Actions release workflow are still to come.
 - Later: AUR, `.deb`, `.rpm`, and a Windows installer (see ROADMAP.md).
 - Creating a tag or release is a maintainer decision.

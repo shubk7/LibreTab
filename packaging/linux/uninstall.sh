@@ -37,16 +37,19 @@ done
 bindir="$prefix/bin"
 unitdir="$prefix/lib/systemd/user"
 docdir="$prefix/share/doc/libretab"
+appdir="$prefix/share/applications"
+icondir="$prefix/share/icons/hicolor/scalable/apps"
 
-for file in "$bindir/libretabd" "$bindir/libretab" \
-  "$unitdir/libretab.service" "$docdir/README.md" "$docdir/LICENSE"; do
+for file in "$bindir/libretabd" "$bindir/libretab" "$bindir/libretab-gui" \
+  "$unitdir/libretab.service" "$docdir/README.md" "$docdir/LICENSE" \
+  "$appdir/libretab.desktop" "$icondir/libretab.svg"; do
   if [ -e "$file" ]; then
     rm -f "$file"
   fi
 done
 
 # Best effort: only remove directories that are now empty.
-for dir in "$docdir" "$unitdir"; do
+for dir in "$docdir" "$unitdir" "$appdir" "$icondir"; do
   rmdir "$dir" 2>/dev/null || true
 done
 

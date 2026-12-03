@@ -1,0 +1,308 @@
+// Dashboard for the LibreTab host daemon.
+//
+// The UI is deliberately a thin view: every fact shown here comes from one
+// `Status`/`ListDevices` reply, and every button turns into one IPC request.
+// The window itself holds no state beyond the values pushed by the worker
+// thread in main.rs, so a daemon restart cannot leave stale rows behind.
+
+import { Button, ScrollView } from "std-widgets.slint";
+
+export struct DeviceRow {
+    serial: string,
+    model: string,
+    state: string,
+    detail: string,
+    paired: bool,
+}
+
+export struct PeerRow {
+    name: string,
+    fingerprint: string,
+    serial: string,
+    paired-at: string,
+}
+
+export struct StageRow {
+    name: string,
+    p50: string,
+    p95: string,
+}
+
+component Caption inherits Text {
+    color: #6b7280;
+    font-size: 12px;
+    horizontal-alignment: left;
+    wrap: word-wrap;
+}
+
+component Body inherits Text {
+    color: #1f2933;
+    font-size: 13px;
+    horizontal-alignment: left;
+    wrap: word-wrap;
+}
+
+component Heading inherits Text {
+    color: #374151;
+    font-size: 13px;
+    font-weight: 700;
+    horizontal-alignment: left;
+}
+
+component Panel inherits Rectangle {
+    background: #ffffff;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #dfe3e8;
+}
+
+export component AppWindow inherits Window {
+    title: "LibreTab";
+    width: 860px;
+    height: 720px;
+    background: #f3f4f6;
+    default-font-size: 13px;
+
+    // Daemon connection and summary.
+    in property <bool> daemon-running: false;
+    in property <string> state-text: "not running";
+    in property <string> protocol-text: "";
+    in property <string> display-backend: "";
+    in property <string> host-fingerprint: "";
+    in property <string> socket-path: "";
+    in property <string> message: "";
+    in property <bool> message-is-error: false;
+
+    // Active session.
+    in property <bool> streaming: false;
+    in property <string> session-text: "";
+    in property <string> stream-text: "";
+    in property <string> counters-text: "";
+    in property <[StageRow]> latency: [];
+
+    // Tables.
+    in property <[DeviceRow]> devices: [];
+    in property <[PeerRow]> peers: [];
+
+    // Pending numeric comparison.
+    in property <bool> pairing: false;
+    in property <string> pairing-device: "";
+    in property <string> pairing-fingerprint: "";
+    in property <string> pairing-code: "";
+
+    callback refresh();
+    callback quit();
+    callback pair(serial: string);
+    callback connect(serial: string);
+    callback disconnect();
+    callback unpair(selector: string);
+    callback confirm-pair(accept: bool);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        // Header ------------------------------------------------------------
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                spacing: 2px;
+                Heading {
+                    text: "LibreTab";
+                    font-size: 20px;
+                    color: #111827;
+                }
+                Text {
+                    text: root.state-text;
+                    color: root.daemon-running ? #15803d : #b91c1c;
+                    font-weight: 600;
+                    horizontal-alignment: left;
+                }
+            }
+
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            Button {
+                text: "Disconnect";
+                enabled: root.streaming;
+                clicked => { root.disconnect(); }
+            }
+            Button {
+                text: "Refresh";
+                clicked => { root.refresh(); }
+            }
+            Button {
+                text: "Quit";
+                clicked => { root.quit(); }
+            }
+        }
+
+        if root.message != "" : Panel {
+            background: root.message-is-error ? #fef2f2 : #f0fdf4;
+            border-color: root.message-is-error ? #fecaca : #bbf7d0;
+            min-height: 36px;
+            VerticalLayout {
+                padding: 8px;
+                Body {
+                text: root.message;
+                color: root.message-is-error ? #991b1b : #166534;
+                vertical-alignment: center;
+                }
+            }
+        }
+
+        // Pairing code ------------------------------------------------------
+        if root.pairing : Panel {
+            background: #fffbeb;
+            border-color: #fcd34d;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Heading { text: "Confirm pairing"; }
+                Body {
+                    text: "Check that this code is shown on the tablet too:"
+                        + "\n" + root.pairing-device + "  (" + root.pairing-fingerprint + ")";
+                }
+                Text {
+                    text: root.pairing-code;
+                    font-size: 34px;
+                    font-weight: 800;
+                    letter-spacing: 8px;
+                    color: #111827;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Button {
+                        text: "Reject";
+                        clicked => { root.confirm-pair(false); }
+                    }
+                    Button {
+                        text: "Codes match";
+                        primary: true;
+                        clicked => { root.confirm-pair(true); }
+                    }
+                }
+            }
+        }
+
+        // Session -----------------------------------------------------------
+        Panel {
+            min-height: 110px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                Heading { text: "Session"; }
+                Body {
+                    text: root.streaming ? root.session-text : "No tablet connected.";
+                }
+                if root.streaming : Body { text: root.stream-text; }
+                if root.streaming : Body { text: root.counters-text; }
+                if root.latency.length > 0 : HorizontalLayout {
+                    spacing: 0;
+                    for stage[i] in root.latency : VerticalLayout {
+                        spacing: 2px;
+                        Caption { text: stage.name; }
+                        Body { text: stage.p50 + " / " + stage.p95; }
+                    }
+                }
+                if root.streaming && root.latency.length > 0 : Caption {
+                    text: "Stage latency p50 / p95 (capture is the wait for a compositor frame).";
+                }
+            }
+        }
+
+        // Scrollable lower half ----------------------------------------------
+        ScrollView {
+            VerticalLayout {
+                spacing: 12px;
+
+                // Devices -----------------------------------------------
+                Panel {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Heading { text: "Tablets over ADB"; }
+                        if root.devices.length == 0 : Caption {
+                            text: "No devices. Connect a tablet with USB debugging and `adb devices`.";
+                        }
+                        for device[i] in root.devices : Rectangle {
+                            height: 44px;
+                            background: transparent;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 1px;
+                                    Body {
+                                        text: device.model != ""
+                                            ? device.model + "  ·  " + device.state
+                                            : device.serial + "  ·  " + device.state;
+                                    }
+                                    Caption { text: device.detail; }
+                                }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Button {
+                                    text: device.paired ? "Connect" : "Pair";
+                                    enabled: device.state == "device";
+                                    clicked => {
+                                        if device.paired {
+                                            root.connect(device.serial);
+                                        } else {
+                                            root.pair(device.serial);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Paired tablets ---------------------------------------
+                Panel {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Heading { text: "Paired tablets"; }
+                        if root.peers.length == 0 : Caption {
+                            text: "Nothing paired yet. Pairing stores the tablet's key on this host.";
+                        }
+                        for peer[i] in root.peers : Rectangle {
+                            height: 44px;
+                            background: transparent;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 1px;
+                                    Body { text: peer.name + "  ·  " + peer.fingerprint; }
+                                    Caption {
+                                        text: "serial " + peer.serial + "  ·  paired " + peer.paired-at;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Button {
+                                    text: "Forget";
+                                    clicked => { root.unpair(peer.fingerprint); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Host -------------------------------------------------
+                Panel {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        Heading { text: "Host"; }
+                        Caption { text: "Protocol " + root.protocol-text; }
+                        Caption { text: "Display backend " + root.display-backend; }
+                        Caption { text: "Host key " + root.host-fingerprint; }
+                        Caption { text: "Socket " + root.socket-path; }
+                    }
+                }
+            }
+        }
+    }
+}

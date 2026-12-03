@@ -36,10 +36,10 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 ## M2: Dashboard and background operation (Linux)
 
 - [x] IPC API between daemon and clients (versioned postcard over a Unix socket; Windows named pipe in M3)
-- [ ] Slint dashboard: devices, pairing, status, settings
+- [~] Slint dashboard: devices, pairing (6-digit code with Accept/Reject) and live status (session, backends, pipeline counters, per-stage latency) are done in `libretab-gui`; settings need daemon-side configuration first
 - [ ] Tray (StatusNotifierItem)
 - [x] `libretab doctor`: standalone, read-only checks (Wayland session and compositor, evdi module and node-add permission, libevdi, DRM nodes, data-directory permissions, daemon IPC, ADB), each failure naming the fix; non-zero exit on blocking problems
-- [~] Linux `.tar.gz` bundle (`just dist`): built, install/uninstall scripts and a systemd user unit included, smoke-tested and uploaded as a CI artifact. Still to come: the GitHub Actions release workflow, `libretab-gui` in the bundle, and the Windows `.zip`
+- [~] Linux `.tar.gz` bundle (`just dist`): daemon, CLI, dashboard, systemd user unit, desktop entry and icon, install/uninstall scripts; smoke-tested and uploaded as a CI artifact. Still to come: the GitHub Actions release workflow and the Windows `.zip`
 
 ## M3: Windows display parity
 
