@@ -148,6 +148,15 @@ Consequences: The dashboard, `libretab settings` and a text editor all edit one 
 
 ---
 
+## ADR-0026: evdi capture is compositor-bound; do not chase encoder frame rate
+
+Status: Accepted
+Context: Spike S3 saw 45-58 fps through the host and the tablet decoding faster, and `libretab status` showed `capture` waiting ~20 ms while `encode` took under 10 ms. The 2026-12-03 measurement (`docs/bench/2026-12-03-evdi-capture-rate.md`) shows the commit rate is `1 / (vblank + 2-3 ms)`: ~50 fps at a 60 Hz virtual output, ~120 fps at 165 Hz, independent of resolution and with neither process CPU-saturated. KWin's commit path copies the composed framebuffer into evdi's buffer synchronously and timestamps the pageflip after the copy, so the copy is counted in every frame interval; KWin's safety margin can absorb at most 3 ms.
+Decision: Treat ~50 fps at 60 Hz on evdi as a property of KWin's evdi commit path, not an encoder bug. Do not spend time optimizing H.264/NVENC frame rate for this; the encoder already fits comfortably inside the interval. Keep evdi for extended outputs. The path to the panel's full refresh rate is a KWin screen-cast backend (PipeWire/DMA-BUF, no evdi copy, and the 6.7 screencast limiter is fixed in Plasma 6.8), which stays the documented fallback from ADR-0003 and needs its own design work (portal permission flow). A host-only higher-refresh virtual mode with "encode the newest frame at the tablet's 60 Hz" is a second option, but it needs the capture cadence decoupled from the stream mode and is not planned yet.
+Consequences: Latency work should target capture freshness, queueing and decode, not encoder throughput. Re-run `just evdi-rate` after KWin/evdi updates; if the copy stops being counted per frame, the ceiling disappears and this ADR can be revisited. Because the tablet advertises only 60 Hz modes, a 165 Hz virtual output cannot be selected through the current protocol without a separate design decision.
+
+---
+
 ## Template
 
 ```

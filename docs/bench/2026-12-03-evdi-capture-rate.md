@@ -1,0 +1,99 @@
+# Capture rate on evdi: compositor or encoder?
+
+**Date:** 2026-12-03
+**Environment:** CachyOS, kernel 7.3.6-3-cachyos, KDE Plasma on Wayland (KWin
+6.8.3), evdi 1.15.1 (kernel module and `libevdi` built from source), Intel iGPU
++ Nvidia dGPU, 1920x1200@165 Hz internal panel. Release build of
+`libretab-display`; content was a full-screen 60 fps `testsrc2` (or `glxgears`)
+so the compositor had continuous damage.
+
+## Question
+
+Spike S3 measured 45-58 fps through the host while the tablet could decode
+faster. `libretab status` showed `capture` waiting ~20 ms and `encode` under
+10 ms. Is the compositor's evdi path the limiter, or the encoder?
+
+## Method
+
+`crates/libretab-display/examples/evdi_rate.rs` creates an evdi output, records
+the interval between `update_ready` events (the compositor's commit cadence),
+and samples `kwin_wayland` and its own CPU time. The panel and the virtual
+output were mirrored with `kscreen-doctor`, both at scale 1.0, and the example
+ran for 15 s per scenario. The module was loaded with
+`sudo insmod .../evdi.ko initial_device_count=1`; no install.
+
+| Scenario | Virtual output | Panel | Frames / time | Rate | Interval p50 | KWin CPU | Grab CPU |
+|---|---|---|---|---|---|---|---|
+| 1. scaled mirror | 2000x1200@60 | 1920x1200@60 | 748 / 15.01 s | 49.8 fps | 19.1 ms | 33% | 17% |
+| 2. 1080p mirror | 1920x1080@60 | 1920x1080@60 | 735 / 15.02 s | 48.9 fps | 19.4 ms | 19% | 16% |
+| 3. 1:1 1200p mirror | 1920x1200@60 | 1920x1200@60 | 719 / 15.01 s | 47.9 fps | 19.7 ms | 21% | 17% |
+| 4. high refresh | 1920x1200@165 | 1920x1200@165 | 1797 / 15.01 s | 119.7 fps | 7.8 ms | 30% | 36% |
+
+"Grab CPU" is this process copying evdi's buffer into ours; it is not on the
+compositor's critical path. In scenario 3, `glxgears -fullscreen` on the panel
+reported 59.997 fps in its first five seconds while evdi captured 48 fps, so the
+panel itself was presenting at 60 Hz at the same time.
+
+Raw logs (not committed): `/tmp/opencode/capture-rate/`.
+
+## Result
+
+The achievable commit rate is roughly
+
+```
+1 / (vblank interval + 2-3 ms)
+```
+
+not `1 / vblank interval`: ~50 fps at 60 Hz, ~120 fps at 165 Hz. The extra time
+does not depend on resolution (1080p 1:1, 1200p 1:1 and the 2000x1200 scaled
+mirror all land at 48-50 fps), and neither process is CPU-saturated, so it is
+not pixel throughput, scaling or the encoder.
+
+The cause is in the compositor's evdi commit path. KWin's commit thread submits
+the frame, and the evdi kernel module copies the composed framebuffer into the
+client buffer synchronously (`evdi_painter_commit_ioctl`); the pageflip event
+is sent only after that copy (`evdi_painter_set_vblank`). KWin's render loop
+takes the pageflip timestamp as the frame's presentation time and schedules the
+next frame one vblank after it (`RenderLoopPrivate::notifyVblank` /
+`scheduleRepaint`). The copy therefore adds to the interval instead of
+overlapping it. KWin's safety margin can absorb at most 3 ms of this
+(`drm_commit_thread.cpp`), which is why a 60 Hz virtual output settles at
+~50 fps.
+
+The encoder was never the limit: at 2000x1200 it takes ~7-9 ms in a release
+build, well inside a 16.7 ms frame. With the compositor offering at most ~50
+frames per second, no encoder change can raise the stream above that.
+
+This is a KWin/evdi property, not a LibreTab bug. KWin 6.8's screencast has a
+separately fixed limiter (KDE bug 524129, Plasma 6.8), but that code path does
+not add a synchronous copy to the compositor's commit and is the documented
+fallback in ADR-0003.
+
+## Recommendation
+
+1. **Do not optimize the encoder for frame rate.** The host is capture-bound on
+   evdi. Recorded in ADR-0026.
+2. Keep evdi as the extended-output path. For mirroring, a KWin screen-cast
+   backend (PipeWire, DMA-BUF, no evdi copy) is the way to reach the panel's
+   refresh rate and is the already documented fallback; it needs a portal
+   permission flow and belongs in a later milestone.
+3. A host-only higher-refresh virtual mode (the panel runs at 165 Hz natively)
+   could make capture fresher, but a 60 Hz tablet still shows 60 fps, and the
+   tablet currently advertises only 60 Hz modes. Decoupling capture cadence
+   from the stream mode, and encoding only the newest frame, are design work
+   that needs its own ADR before implementation.
+4. Re-run this measurement after a KWin or evdi update; if the commit path
+   stops counting the copy, the 50 fps ceiling should disappear.
+
+## Reproduce
+
+```sh
+# Build and load evdi once (see docs/DEVELOPMENT.md); then:
+LD_LIBRARY_PATH=/tmp/opencode/evdi/library \
+    cargo run --release -p libretab-display --example evdi_rate -- 15 2000x1200@60
+```
+
+While it runs, mirror the panel onto the new `DVI-I-1` output
+(`kscreen-doctor output.DVI-I-1.mode.2000x1200@60 output.DVI-I-1.mirror.eDP-1`)
+and play full-screen 60 fps content. `just evdi-rate` wraps the build; the
+module must already be loaded.

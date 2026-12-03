@@ -45,6 +45,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just test-encode` | Encoder tests with the FFmpeg backend (needs FFmpeg development headers) |
 | `just sim` | Integration tests against the simulated tablet |
 | `just evdi-test` | Tier 2: create an evdi output and capture frames on the real desktop (needs the module loaded; not part of CI) |
+| `just evdi-rate` | Tier 3: measure the compositor's commit cadence on an evdi output (release build; needs the module loaded and a mirrored/moving desktop) |
 | `just android-rust` | Build `liblibretab_android.so` and generate the UniFFI Kotlin bindings (extra ABIs as arguments, e.g. `just android-rust arm64-v8a x86_64`) |
 | `just android` | Build the Android debug APK (runs `android-rust` first) |
 | `just android-test` | Kotlin lint (ktlint, detekt) and JVM unit tests |
@@ -150,6 +151,7 @@ sudo insmod /tmp/opencode/evdi/module/evdi.ko initial_device_count=1
 export LD_LIBRARY_PATH=/tmp/opencode/evdi/library
 just evdi-test
 cargo run -p libretab-display --example evdi_capture -- 10 /tmp/frame.ppm
+just evdi-rate 15 2000x1200@60        # release build; prints the commit cadence
 just daemon -- --display evdi
 ```
 

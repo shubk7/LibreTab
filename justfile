@@ -62,6 +62,10 @@ sim:
 evdi-test:
     cargo test -p libretab-display --test evdi_module -- --ignored --nocapture
 
+# Measure the compositor's commit cadence on an evdi output (module + libevdi loaded)
+evdi-rate *args:
+    cargo run --release -p libretab-display --example evdi_rate -- {{ args }}
+
 # Build the Rust shared library and generate the Kotlin bindings (default arm64-v8a)
 android-rust *abis:
     bash scripts/android/build-rust.sh {{ abis }}

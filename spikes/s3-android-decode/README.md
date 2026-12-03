@@ -116,9 +116,12 @@ Keep `MediaCodec` + `SurfaceView`. Next steps, in order of expected win:
 1. ~~Drain decoder output on its own thread~~ Done: ~30 ms -> ~16 ms.
 2. Try `MediaFormat.KEY_PRIORITY = 0` (real-time priority) and re-measure;
    the low-latency feature flag is not available here.
-3. Attack the host capture rate (KWin's software compositing of the evdi
-   output), since it caps the stream at 45-58 fps, sets the jitter floor and
-   contributes queueing delay. This is now the largest single lever left.
+3. Attack the host capture rate. Follow-up (2026-12-03): it is KWin's
+   synchronous evdi commit copy, not the llvmpipe compositing or the encoder;
+   a 60 Hz virtual output settles at ~50 fps and a 165 Hz one at ~120 fps
+   (ADR-0026, `docs/bench/2026-12-03-evdi-capture-rate.md`). The encoder
+   already fits in the interval, so a screen-cast capture path is the way to
+   the panel's refresh rate.
 4. Replace the photo method with a timestamp-based one before quoting a
    single number: the frame header already carries `pts_us`, so logging the
    host wall clock once per session and the tablet's display time per frame
