@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use libretab_core::{
     ActiveSessionInfo, ConnectionState, DaemonStatus, IpcClient, IpcRequest, IpcResponse,
-    PeerSummary, PipelineSnapshot, StageTiming, VisibleDevice, default_socket_path,
+    PeerSummary, PipelineSnapshot, Settings, StageTiming, VisibleDevice, default_socket_path,
 };
 
 fn main() -> ExitCode {
@@ -25,6 +25,10 @@ fn main() -> ExitCode {
 struct Args {
     socket: PathBuf,
     serial: Option<String>,
+    /// `--bitrate-mbps` for the `settings` command.
+    bitrate_mbps: Option<u32>,
+    /// `--keyframe-seconds` for the `settings` command.
+    keyframe_seconds: Option<u32>,
     command: String,
     positional: Vec<String>,
 }
@@ -33,6 +37,8 @@ impl Args {
     fn parse() -> Result<Option<Self>, String> {
         let mut socket = default_socket_path();
         let mut serial = None;
+        let mut bitrate_mbps = None;
+        let mut keyframe_seconds = None;
         let mut command = None;
         let mut positional = Vec::new();
         let mut args = std::env::args_os().skip(1);
@@ -48,6 +54,12 @@ impl Args {
                 }
                 Some("--serial") => {
                     serial = Some(value_string(next_value(&mut args, "--serial")?)?);
+                }
+                Some("--bitrate-mbps") => {
+                    bitrate_mbps = Some(number_value(&mut args, "--bitrate-mbps")?);
+                }
+                Some("--keyframe-seconds") => {
+                    keyframe_seconds = Some(number_value(&mut args, "--keyframe-seconds")?);
                 }
                 Some(flag) if flag.starts_with('-') => {
                     return Err(format!("unknown option {flag:?}"));
@@ -66,6 +78,8 @@ impl Args {
         Ok(Some(Self {
             socket,
             serial,
+            bitrate_mbps,
+            keyframe_seconds,
             command: command.unwrap_or_else(|| "status".to_owned()),
             positional,
         }))
@@ -78,6 +92,12 @@ fn run() -> Result<(), String> {
     };
 
     let socket = args.socket.as_path();
+    let changes_settings = args.bitrate_mbps.is_some() || args.keyframe_seconds.is_some();
+    if changes_settings && args.command != "settings" {
+        return Err(
+            "--bitrate-mbps and --keyframe-seconds only apply to the `settings` command".to_owned(),
+        );
+    }
     match args.command.as_str() {
         "status" => print_response(call(socket, IpcRequest::Status)?),
         "devices" => print_response(call(socket, IpcRequest::ListDevices)?),
@@ -97,12 +117,45 @@ fn run() -> Result<(), String> {
                 .ok_or_else(|| "usage: libretab unpair <name|serial|fingerprint>".to_owned())?;
             print_response(call(socket, IpcRequest::Unpair { selector })?)
         }
+        "settings" => settings(socket, args.bitrate_mbps, args.keyframe_seconds),
         "shutdown" => print_response(call(socket, IpcRequest::Shutdown)?),
         "doctor" => doctor::run(socket),
         other => Err(format!(
             "unknown command {other:?}\nrun `libretab --help` for the command list"
         )),
     }
+}
+
+/// Show the streaming settings, or replace the given fields and show the reply.
+fn settings(
+    socket: &std::path::Path,
+    bitrate_mbps: Option<u32>,
+    keyframe_seconds: Option<u32>,
+) -> Result<(), String> {
+    let current = match call(socket, IpcRequest::Status)? {
+        IpcResponse::Status(status) => status.settings,
+        other => return print_response(other),
+    };
+
+    if bitrate_mbps.is_none() && keyframe_seconds.is_none() {
+        println!("{}", settings_line(&current));
+        return Ok(());
+    }
+
+    // Unspecified flags keep their current value: the daemon replaces the
+    // whole struct, so the client has to merge before sending.
+    let next = Settings {
+        bitrate_mbps: bitrate_mbps.unwrap_or(current.bitrate_mbps),
+        keyframe_seconds: keyframe_seconds.unwrap_or(current.keyframe_seconds),
+    };
+    print_response(call(socket, IpcRequest::SetSettings { settings: next })?)
+}
+
+fn settings_line(settings: &Settings) -> String {
+    format!(
+        "Settings: {} Mbit/s, keyframe every {} s",
+        settings.bitrate_mbps, settings.keyframe_seconds
+    )
 }
 
 fn pair(socket: &std::path::Path, serial: Option<String>) -> Result<(), String> {
@@ -192,6 +245,7 @@ fn print_status(status: &DaemonStatus) {
     );
     println!("Protocol: {}", status.protocol_version);
     println!("Display:  {}", status.display_backend);
+    println!("{}", settings_line(&status.settings));
     println!("Host key: {}", status.host_fingerprint);
 
     if let Some(active) = &status.active {
@@ -318,6 +372,13 @@ fn value_string(value: OsString) -> Result<String, String> {
         .map_err(|_| "arguments must be valid UTF-8".to_owned())
 }
 
+fn number_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<u32, String> {
+    next_value(args, flag)?
+        .to_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| format!("{flag} needs a whole number"))
+}
+
 fn print_usage() {
     println!(concat!(
         "libretab - LibreTab command-line client\n",
@@ -331,12 +392,17 @@ fn print_usage() {
         "  connect [SERIAL]      reconnect to a paired tablet and stream\n",
         "  disconnect            end the active session\n",
         "  unpair <SELECTOR>     forget a tablet (name, serial, key or prefix)\n",
+        "  settings [--bitrate-mbps N] [--keyframe-seconds N]\n",
+        "                        show streaming settings, or change them (next session)\n",
         "  shutdown              stop libretabd\n",
         "  doctor                check the host environment (modules, permissions, ADB)\n",
         "\n",
         "Options:\n",
         "  --socket <PATH>       daemon IPC socket (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n",
         "  --serial <SERIAL>     choose an ADB device when several are connected\n",
+        "  --bitrate-mbps <N>    target video bitrate for `settings` (1-100)\n",
+        "  --keyframe-seconds <N>\n",
+        "                        seconds between keyframes for `settings` (1-30)\n",
         "  -h, --help            show this help"
     ));
 }
@@ -355,6 +421,18 @@ mod tests {
             last_encode_us: 1000,
             latency,
         }
+    }
+
+    #[test]
+    fn settings_line_shows_both_values() {
+        let settings = Settings {
+            bitrate_mbps: 20,
+            keyframe_seconds: 2,
+        };
+        assert_eq!(
+            settings_line(&settings),
+            "Settings: 20 Mbit/s, keyframe every 2 s"
+        );
     }
 
     #[test]

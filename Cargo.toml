@@ -30,6 +30,9 @@ libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 
+# Settings file (ADR-0025).
+toml = "1.2"
+
 # Noise protocol. See ADR-0006.
 snow = "0.10"
 zeroize = "1.8"

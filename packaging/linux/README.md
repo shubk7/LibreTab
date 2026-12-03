@@ -5,7 +5,7 @@ This bundle contains the host side of LibreTab:
 | Path | What |
 |---|---|
 | `bin/libretabd` | the daemon: virtual display, encoder, encryption, pairing store |
-| `bin/libretab` | the CLI: `status`, `devices`, `pair`, `connect`, `disconnect`, `doctor` |
+| `bin/libretab` | the CLI: `status`, `devices`, `pair`, `connect`, `disconnect`, `settings`, `doctor` |
 | `bin/libretab-gui` | the dashboard: devices, pairing, live status |
 | `lib/systemd/user/libretab.service` | user unit that runs `libretabd --display evdi` |
 | `share/applications/libretab.desktop` | menu entry for the dashboard |
@@ -60,17 +60,24 @@ libretab-gui                  # terminal 2: dashboard (or launch it from the men
 libretab pair                 # ... or pair from the CLI
 libretab connect              # start streaming to a paired tablet
 libretab status               # session, pipeline counters, latency
+libretab settings             # bitrate and keyframe interval
+libretab settings --bitrate-mbps 25   # change the next session's bitrate
 ```
 
 The dashboard refreshes once a second and works with or without a running
-daemon; use it for devices, pairing (it shows the six-digit code) and live
-pipeline timings. It also adds a tray icon with the daemon state, Open
+daemon; use it for devices, pairing (it shows the six-digit code), live
+pipeline timings and streaming settings. It also adds a tray icon with the daemon state, Open
 dashboard, Disconnect and Quit. Run it with `--tray` to start hidden, for
 example from your desktop's autostart list; closing the window then hides it
 and Quit in the tray exits.
 
 `libretab doctor` works without the daemon. Logs go to stderr; set `RUST_LOG`
 for more detail (never contains keys or pairing codes).
+
+Settings are stored in `~/.local/share/libretab/config.toml` (or under
+`--data-dir`) and apply when the next session starts. Editing the file by hand
+while the daemon runs needs a daemon restart; `libretab settings` and the
+dashboard go through the daemon and take effect on the next connection.
 
 Bugs and limitations are tracked in the repository's `docs/BUGS.md`, including
 the KWin mirroring caveat when the laptop and virtual display modes differ in

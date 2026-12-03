@@ -12,7 +12,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use libretab_core::{AdbClient, ConnectionState, IpcClient, IpcRequest, IpcResponse, Session};
+use libretab_core::{
+    AdbClient, ConnectionState, IpcClient, IpcRequest, IpcResponse, Session, Settings,
+};
 use libretab_daemon::{DaemonConfig, DisplayKind};
 use libretab_proto::framing::Channel;
 use libretab_proto::messages::{DisplayMode, Message, Ping, Pong};
@@ -231,6 +233,43 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
         }
         other => panic!("unexpected status response: {other:?}"),
     }
+    // Settings: the daemon saves them, reports them and rejects bad values
+    // without overwriting the file.
+    let wanted = Settings {
+        bitrate_mbps: 25,
+        keyframe_seconds: 3,
+    };
+    match call(&socket_path, IpcRequest::SetSettings { settings: wanted }) {
+        IpcResponse::Ok { message } => assert!(message.contains("25 Mbit/s"), "{message}"),
+        other => panic!("unexpected settings response: {other:?}"),
+    }
+    match call(&socket_path, IpcRequest::Status) {
+        IpcResponse::Status(status) => assert_eq!(status.settings, wanted),
+        other => panic!("unexpected status response: {other:?}"),
+    }
+    assert_eq!(
+        Settings::load(&data_dir).expect("reload saved settings"),
+        wanted,
+        "the daemon must persist settings for the next start"
+    );
+    match call(
+        &socket_path,
+        IpcRequest::SetSettings {
+            settings: Settings {
+                bitrate_mbps: 0,
+                keyframe_seconds: 2,
+            },
+        },
+    ) {
+        IpcResponse::Error { message } => assert!(message.contains("outside"), "{message}"),
+        other => panic!("out-of-range settings must be rejected: {other:?}"),
+    }
+    assert_eq!(
+        Settings::load(&data_dir).expect("reload settings"),
+        wanted,
+        "a rejected update must not change the saved file"
+    );
+
     match call(&socket_path, IpcRequest::ListDevices) {
         IpcResponse::Devices(devices) => {
             assert_eq!(devices.len(), 1);

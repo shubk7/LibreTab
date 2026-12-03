@@ -79,6 +79,8 @@ just cli pair                            # show the code, press y when it matche
 just cli connect                         # start streaming to a paired tablet
 just cli disconnect
 just cli unpair "Galaxy Tab S6 Lite"
+just cli settings                        # bitrate and keyframe interval
+just cli -- settings --bitrate-mbps 25   # change one value; applies next session
 just cli shutdown                        # stop the daemon
 just cli doctor                          # check modules, permissions, ADB, store
 ```
@@ -93,7 +95,8 @@ with the session, and closing the window then hides it until Quit.
 `doctor` works without the daemon and changes nothing: it reports the session
 type and compositor, the evdi module and whether this user can add nodes,
 `libevdi`, DRM nodes and their readability, the data directory permissions,
-whether the daemon is running, and whether ADB sees a tablet. Every failure
+the settings file, whether the daemon is running, and whether ADB sees a
+tablet. Every failure
 names the fix, and the command exits non-zero if anything blocking is wrong,
 so it is the first thing to run when a stream will not start.
 
@@ -120,7 +123,15 @@ frame period: if it sits near 20 ms while encode is a few milliseconds, the
 display backend is the limit, not the encoder. See "Component timing" in
 TESTING.md.
 
-`libretabd` stores `host.key` and `peers.bin` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
+`libretabd` stores `host.key`, `peers.bin` and `config.toml` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
+
+`config.toml` holds the user-editable streaming settings (ADR-0025):
+`bitrate_mbps` (1-100) and `keyframe_seconds` (1-30). Edit it with a text
+editor, `libretab settings --bitrate-mbps 25`, or the dashboard's Streaming
+settings panel; all three write the same file through the daemon. Missing
+fields keep their defaults and unknown fields are an error, so a typo does not
+silently do nothing. Changes apply when the next session starts, not to a
+stream that is already running.
 
 `--display` picks the backend: `fake` (default, generated frames) or `evdi` (a real virtual monitor). Everything else in the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code regardless of the backend.
 

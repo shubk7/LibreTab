@@ -3,7 +3,7 @@
 //! Kept free of IPC and of the event loop so the formatting rules can be
 //! tested without a daemon: `main.rs` only moves these values into Slint.
 
-use libretab_core::{ConnectionState, DaemonStatus, VisibleDevice};
+use libretab_core::{ConnectionState, DaemonStatus, Settings, VisibleDevice};
 
 use crate::{DeviceRow, PeerRow, StageRow};
 
@@ -55,6 +55,17 @@ pub fn tray_text(status: &DaemonStatus) -> String {
             None => "streaming".to_owned(),
         },
     }
+}
+
+/// SpinBox values for the settings panel (Slint ints are 32-bit).
+///
+/// The daemon validates its ranges, so a value that does not fit an `i32` is
+/// clamped rather than dropped; it can only come from a corrupt status reply.
+pub fn settings_fields(settings: &Settings) -> (i32, i32) {
+    (
+        i32::try_from(settings.bitrate_mbps).unwrap_or(i32::MAX),
+        i32::try_from(settings.keyframe_seconds).unwrap_or(i32::MAX),
+    )
 }
 
 /// Rows for the "Tablets over ADB" panel.
@@ -204,6 +215,15 @@ mod tests {
         assert_eq!(format_unix_date(1_700_000_000), "2023-11-14");
         // Leap day.
         assert_eq!(format_unix_date(1_709_164_800), "2024-02-29");
+    }
+
+    #[test]
+    fn settings_fit_the_spin_boxes() {
+        let settings = Settings {
+            bitrate_mbps: 20,
+            keyframe_seconds: 2,
+        };
+        assert_eq!(settings_fields(&settings), (20, 2));
     }
 
     #[test]

@@ -23,9 +23,9 @@ use libretab_core::session::{pair, reconnect};
 use libretab_core::{
     ActiveSessionInfo, AdbClient, AdbDevice, AdbDeviceState, ConnectionState, DaemonStatus,
     DisplayPipeline, IpcConnection, IpcError, IpcListener, IpcRequest, IpcResponse, PairChallenge,
-    PeerSummary, PendingPairing, PipelineConfig, PipelineSnapshot, Role, Session, StoreError,
-    TrustStore, TrustedPeer, VisibleDevice, default_data_dir, default_socket_path,
-    now_unix_seconds,
+    PeerSummary, PendingPairing, PipelineConfig, PipelineSnapshot, Role, Session, Settings,
+    SettingsError, StoreError, TrustStore, TrustedPeer, VisibleDevice, default_data_dir,
+    default_socket_path, now_unix_seconds,
 };
 use libretab_display::{DisplayBackend, FakeDisplay};
 use libretab_encode::{EncodeError, Encoder, EncoderConfig};
@@ -135,6 +135,10 @@ pub enum DaemonError {
     #[error(transparent)]
     Core(#[from] libretab_core::Error),
 
+    /// The settings file exists but cannot be used.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+
     /// A setup argument was invalid.
     #[error("{0}")]
     Setup(String),
@@ -143,20 +147,27 @@ pub enum DaemonError {
 /// Run `libretabd` until it receives a [`IpcRequest::Shutdown`].
 ///
 /// # Errors
-/// Returns [`DaemonError`] if the store or IPC socket cannot be opened.
+/// Returns [`DaemonError`] if the store, settings or IPC socket cannot be
+/// opened.
 pub fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     let store = TrustStore::open(&config.data_dir)?;
+    // Fail before accepting clients if the user edited a value out of range:
+    // silently streaming with different settings would be hard to notice.
+    let settings = Settings::load(&config.data_dir)?;
     let listener = IpcListener::bind(&config.socket_path)?;
     tracing::info!(
         socket = %config.socket_path.display(),
         data_dir = %config.data_dir.display(),
         display = config.display.name(),
+        bitrate_mbps = settings.bitrate_mbps,
+        keyframe_seconds = settings.keyframe_seconds,
         host_fingerprint = %hex::encode(&store.host_keypair().public_key()[..4]),
         "libretabd listening"
     );
 
     let mut daemon = Daemon {
         config,
+        settings,
         store,
         shared: Arc::new(Mutex::new(Shared::default())),
         pending: None,
@@ -236,6 +247,8 @@ impl SessionControl {
 
 struct Daemon {
     config: DaemonConfig,
+    /// Current settings; also persisted in `config.toml` under the data dir.
+    settings: Settings,
     store: TrustStore,
     shared: Arc<Mutex<Shared>>,
     pending: Option<Pending>,
@@ -283,6 +296,7 @@ impl Daemon {
                 )
             }
             IpcRequest::Unpair { selector } => (self.unpair(&selector), false),
+            IpcRequest::SetSettings { settings } => (self.set_settings(settings), false),
             IpcRequest::Shutdown => {
                 self.stop_session();
                 self.pending = None;
@@ -302,12 +316,36 @@ impl Daemon {
             protocol_version: PROTOCOL_VERSION,
             state: shared.connection,
             display_backend: self.config.display.name().to_owned(),
+            settings: self.settings,
             host_fingerprint: hex::encode(&self.store.host_keypair().public_key()[..4]),
             active: shared.active.clone(),
             stats: shared.stats,
             paired_peers: self.store.peers().iter().map(peer_summary).collect(),
             last_error: shared.last_error.clone(),
         })
+    }
+
+    /// Persist new settings and remember them for the next session.
+    ///
+    /// The encoder is built when a session starts, so the running session is
+    /// deliberately left alone rather than restarting the stream under the
+    /// user.
+    fn set_settings(&mut self, settings: Settings) -> IpcResponse {
+        if let Err(err) = settings.save(&self.config.data_dir) {
+            return error_response(err.to_string());
+        }
+        self.settings = settings;
+        let active = if self.session.is_some() {
+            " The active session keeps its encoder; reconnect to apply them."
+        } else {
+            " They apply to the next session."
+        };
+        IpcResponse::Ok {
+            message: format!(
+                "saved settings: {} Mbit/s, keyframe every {} s.{active}",
+                settings.bitrate_mbps, settings.keyframe_seconds
+            ),
+        }
     }
 
     fn list_devices(&self) -> IpcResponse {
@@ -558,6 +596,10 @@ impl Daemon {
         let context = SessionContext {
             session,
             display: self.config.display,
+            pipeline: PipelineConfig {
+                bitrate_bps: self.settings.bitrate_bps(),
+                keyframe_seconds: self.settings.keyframe_seconds,
+            },
             reader_stream,
             shutdown_stream,
             peer_name: session_peer_name,
@@ -665,6 +707,8 @@ impl Daemon {
 struct SessionContext {
     session: Session,
     display: DisplayKind,
+    /// Settings snapshot taken when the session started.
+    pipeline: PipelineConfig,
     reader_stream: TcpStream,
     shutdown_stream: TcpStream,
     peer_name: String,
@@ -679,6 +723,7 @@ fn run_session(context: SessionContext) {
     let SessionContext {
         session,
         display,
+        pipeline: pipeline_config,
         reader_stream,
         shutdown_stream,
         peer_name,
@@ -722,7 +767,7 @@ fn run_session(context: SessionContext) {
         backend,
         &peer_name,
         &capabilities,
-        PipelineConfig::default(),
+        pipeline_config,
         open_encoder,
     );
     let mut pipeline = match pipeline {

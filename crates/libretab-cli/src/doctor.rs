@@ -8,8 +8,8 @@
 use std::path::Path;
 
 use libretab_core::{
-    AdbClient, AdbDeviceState, ConnectionState, IpcClient, IpcRequest, IpcResponse,
-    default_data_dir,
+    AdbClient, AdbDeviceState, ConnectionState, IpcClient, IpcRequest, IpcResponse, SETTINGS_FILE,
+    Settings, default_data_dir,
 };
 
 /// Outcome of one check.
@@ -93,6 +93,7 @@ pub fn run(socket: &Path) -> Result<(), String> {
 }
 
 fn collect(socket: &Path) -> Vec<Check> {
+    let data_dir = default_data_dir();
     vec![
         session_check(env("XDG_SESSION_TYPE").as_deref()),
         compositor_check(env("XDG_CURRENT_DESKTOP").as_deref()),
@@ -101,6 +102,7 @@ fn collect(socket: &Path) -> Vec<Check> {
         libevdi_check(),
         drm_check(Path::new("/dev/dri")),
         store_check(),
+        settings_check(data_dir.as_deref().ok()),
         daemon_check(socket),
         adb_check(),
     ]
@@ -293,6 +295,35 @@ fn store_permissions(dir: &Path) -> Check {
     Check::ok("data directory", dir.display().to_string())
 }
 
+/// Parse the settings file the daemon would read, without writing anything.
+///
+/// A broken file stops the next daemon start, so report it here while the
+/// daemon is still up (or before the first run) with the parser's line.
+fn settings_check(data_dir: Option<&Path>) -> Check {
+    let Some(dir) = data_dir else {
+        return Check::warn("settings", "cannot determine the data directory");
+    };
+    let path = dir.join(SETTINGS_FILE);
+    if !path.exists() {
+        return Check::ok(
+            "settings",
+            format!("defaults ({} not created yet)", path.display()),
+        );
+    }
+    match Settings::load(dir) {
+        Ok(settings) => Check::ok(
+            "settings",
+            format!(
+                "{} Mbit/s, keyframe every {} s ({})",
+                settings.bitrate_mbps,
+                settings.keyframe_seconds,
+                path.display()
+            ),
+        ),
+        Err(err) => Check::fail("settings", format!("{err}; fix or delete the file")),
+    }
+}
+
 fn daemon_check(socket: &Path) -> Check {
     let Ok(mut client) = IpcClient::connect(socket) else {
         return Check::warn(
@@ -430,6 +461,30 @@ mod tests {
 
         std::fs::write(dir.join("host.key"), b"placeholder").expect("fake key");
         assert_eq!(store_permissions(&dir).level, Level::Ok);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_are_parsed_without_writing() {
+        let dir = temp_dir("settings");
+        let check = settings_check(Some(&dir));
+        assert_eq!(check.level, Level::Ok, "missing file means defaults");
+        assert!(check.detail.contains("defaults"));
+
+        std::fs::write(
+            dir.join(SETTINGS_FILE),
+            "bitrate_mbps = 20\nkeyframe_seconds = 2\n",
+        )
+        .expect("write settings");
+        let check = settings_check(Some(&dir));
+        assert_eq!(check.level, Level::Ok);
+        assert!(check.detail.contains("20 Mbit/s"));
+
+        std::fs::write(dir.join(SETTINGS_FILE), "bitrate_mbps = 0\n").expect("write settings");
+        let check = settings_check(Some(&dir));
+        assert_eq!(check.level, Level::Fail, "out of range blocks the daemon");
+
+        assert_eq!(settings_check(None).level, Level::Warn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

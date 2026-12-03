@@ -5,7 +5,7 @@
 // The window itself holds no state beyond the values pushed by the worker
 // thread in main.rs, so a daemon restart cannot leave stale rows behind.
 
-import { Button, ScrollView } from "std-widgets.slint";
+import { Button, ScrollView, SpinBox } from "std-widgets.slint";
 
 export struct DeviceRow {
     serial: string,
@@ -84,6 +84,11 @@ export component AppWindow inherits Window {
     in property <[DeviceRow]> devices: [];
     in property <[PeerRow]> peers: [];
 
+    // Streaming settings. The worker only writes these when the daemon's
+    // stored values change, so an unsaved edit is not reset by the poll.
+    in-out property <int> bitrate-mbps: 12;
+    in-out property <int> keyframe-seconds: 2;
+
     // Pending numeric comparison.
     in property <bool> pairing: false;
     in property <string> pairing-device: "";
@@ -97,6 +102,7 @@ export component AppWindow inherits Window {
     callback disconnect();
     callback unpair(selector: string);
     callback confirm-pair(accept: bool);
+    callback save-settings(bitrate-mbps: int, keyframe-seconds: int);
 
     VerticalLayout {
         padding: 16px;
@@ -218,6 +224,46 @@ export component AppWindow inherits Window {
         ScrollView {
             VerticalLayout {
                 spacing: 12px;
+
+                // Streaming settings ------------------------------------
+                Panel {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Heading { text: "Streaming settings"; }
+                        Caption {
+                            text: "Target H.264 bitrate and keyframe interval, saved to "
+                                + "config.toml in the daemon data directory. Changes apply "
+                                + "when the next session starts.";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Body { text: "Bitrate"; vertical-alignment: center; }
+                            SpinBox {
+                                value: root.bitrate-mbps;
+                                minimum: 1;
+                                maximum: 100;
+                                edited(value) => { root.bitrate-mbps = value; }
+                            }
+                            Body { text: "Mbit/s"; vertical-alignment: center; }
+                            Body { text: "Keyframe every"; vertical-alignment: center; }
+                            SpinBox {
+                                value: root.keyframe-seconds;
+                                minimum: 1;
+                                maximum: 30;
+                                edited(value) => { root.keyframe-seconds = value; }
+                            }
+                            Body { text: "s"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Button {
+                                text: "Save";
+                                clicked => {
+                                    root.save-settings(root.bitrate-mbps, root.keyframe-seconds);
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Devices -----------------------------------------------
                 Panel {

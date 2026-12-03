@@ -14,6 +14,7 @@ use libretab_proto::messages::{DisplayMode, ProtocolVersion};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::PipelineStats;
+use crate::settings::Settings;
 
 /// Current local IPC schema version (ADR-0008).
 ///
@@ -21,8 +22,9 @@ use crate::pipeline::PipelineStats;
 /// self-describing, so a mixed-version daemon and CLI would otherwise decode
 /// garbage instead of reporting [`IpcError::VersionMismatch`].
 ///
-/// History: 1 = initial schema, 2 = `PipelineSnapshot` gained `latency`.
-pub const IPC_VERSION: u16 = 2;
+/// History: 1 = initial schema, 2 = `PipelineSnapshot` gained `latency`,
+/// 3 = `DaemonStatus` gained `settings` and `SetSettings` was added.
+pub const IPC_VERSION: u16 = 3;
 
 /// Maximum serialized size of a single IPC request or response (1 MiB).
 pub const MAX_IPC_MESSAGE: usize = 1024 * 1024;
@@ -136,6 +138,16 @@ pub enum IpcRequest {
     Unpair {
         /// Device name, ADB serial, full hex public key, or >= 4-char hex prefix.
         selector: String,
+    },
+    /// Replace the user-editable [settings](Settings) and save them to disk.
+    ///
+    /// Values apply to the next session; an active session keeps the encoder
+    /// it was started with.
+    SetSettings {
+        /// Complete new values. Missing fields are not merged: clients read
+        /// the current [`DaemonStatus::settings`], change what they need and
+        /// send the whole struct back.
+        settings: Settings,
     },
     /// Stop any active session and shut down `libretabd`.
     Shutdown,
@@ -287,6 +299,8 @@ pub struct DaemonStatus {
     pub state: ConnectionState,
     /// Configured display backend name.
     pub display_backend: String,
+    /// User-editable streaming settings used for the next session.
+    pub settings: Settings,
     /// Short fingerprint of the host's static X25519 key.
     pub host_fingerprint: String,
     /// Active session details, when [`ConnectionState::Connected`].

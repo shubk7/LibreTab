@@ -21,6 +21,8 @@ pub mod outbound;
 pub mod pipeline;
 pub mod session;
 #[cfg(feature = "host")]
+pub mod settings;
+#[cfg(feature = "host")]
 pub mod store;
 #[cfg(feature = "display")]
 pub mod timing;
@@ -45,6 +47,11 @@ pub use pipeline::{
     PipelineStats, StepOutcome,
 };
 pub use session::{PendingPairing, Role, Session, SessionReader, SessionWriter};
+#[cfg(feature = "host")]
+pub use settings::{
+    MAX_BITRATE_MBPS, MAX_KEYFRAME_SECONDS, MIN_BITRATE_MBPS, MIN_KEYFRAME_SECONDS, SETTINGS_FILE,
+    Settings, SettingsError,
+};
 #[cfg(feature = "host")]
 pub use store::{StoreError, TrustStore, TrustedPeer, default_data_dir, now_unix_seconds};
 #[cfg(feature = "display")]

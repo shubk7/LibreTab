@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use libretab_core::{
-    ConnectionState, DaemonStatus, IpcClient, IpcRequest, IpcResponse, PairChallenge,
+    ConnectionState, DaemonStatus, IpcClient, IpcRequest, IpcResponse, PairChallenge, Settings,
     VisibleDevice, default_socket_path,
 };
 
@@ -157,6 +157,15 @@ fn wire_callbacks(ui: &AppWindow, tx: &Sender<Command>) {
         let send = send.clone();
         move |accept| send(Command::Confirm(accept))
     });
+    ui.on_save_settings({
+        let send = send.clone();
+        move |bitrate_mbps, keyframe_seconds| {
+            send(Command::SaveSettings {
+                bitrate_mbps,
+                keyframe_seconds,
+            });
+        }
+    });
     ui.on_quit(move || {
         send(Command::Quit);
         slint::quit_event_loop().ok();
@@ -172,6 +181,11 @@ pub(crate) enum Command {
     Unpair(String),
     Disconnect,
     Confirm(bool),
+    /// Save the settings panel's SpinBox values; the daemon validates them.
+    SaveSettings {
+        bitrate_mbps: i32,
+        keyframe_seconds: i32,
+    },
     Quit,
 }
 
@@ -213,6 +227,9 @@ fn run_worker(
 ) {
     let mut challenge: Option<PairChallenge> = None;
     let mut message: Option<Message> = None;
+    // Last settings pushed into the UI. Used so the one-second poll does not
+    // overwrite a value the user is editing but has not saved yet.
+    let mut last_settings: Option<Settings> = None;
     let mut next_poll = Instant::now();
 
     loop {
@@ -253,11 +270,18 @@ fn run_worker(
         next_poll = Instant::now() + REFRESH_INTERVAL;
 
         let snapshot = snapshot(&socket, &mut challenge, message.clone());
+        let current_settings = snapshot.status.as_ref().map(|status| status.settings);
+        let settings_update = if current_settings != last_settings {
+            current_settings
+        } else {
+            None
+        };
+        last_settings = current_settings;
         update_tray(&snapshot, &tray_status, tray.as_ref());
         let ui = ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui.upgrade() {
-                apply(&ui, &snapshot);
+                apply(&ui, &snapshot, settings_update);
             }
         });
     }
@@ -307,6 +331,28 @@ fn handle(
             Ok(response) => Some(response_message(response)),
             Err(err) => Some(Message::error(err)),
         },
+        Command::SaveSettings {
+            bitrate_mbps,
+            keyframe_seconds,
+        } => {
+            let (Ok(bitrate_mbps), Ok(keyframe_seconds)) =
+                (u32::try_from(bitrate_mbps), u32::try_from(keyframe_seconds))
+            else {
+                return Some(Message::error("settings must be positive numbers"));
+            };
+            match call(
+                socket,
+                IpcRequest::SetSettings {
+                    settings: Settings {
+                        bitrate_mbps,
+                        keyframe_seconds,
+                    },
+                },
+            ) {
+                Ok(response) => Some(response_message(response)),
+                Err(err) => Some(Message::error(err)),
+            }
+        }
         Command::Confirm(accept) => {
             let Some(pending) = challenge.take() else {
                 return Some(Message::error("There is no pairing request to confirm."));
@@ -437,7 +483,15 @@ fn call(socket: &Path, request: IpcRequest) -> Result<IpcResponse, String> {
         .map_err(|err| format!("daemon IPC failed: {err}"))
 }
 
-fn apply(ui: &AppWindow, snapshot: &Snapshot) {
+fn apply(ui: &AppWindow, snapshot: &Snapshot, settings: Option<Settings>) {
+    // Only touch the settings fields when the daemon's values changed, so a
+    // half-finished edit survives the next poll.
+    if let Some(settings) = settings {
+        let (bitrate_mbps, keyframe_seconds) = model::settings_fields(&settings);
+        ui.set_bitrate_mbps(bitrate_mbps);
+        ui.set_keyframe_seconds(keyframe_seconds);
+    }
+
     match &snapshot.status {
         Some(status) => {
             ui.set_daemon_running(true);
