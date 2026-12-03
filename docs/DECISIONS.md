@@ -155,6 +155,8 @@ Context: Spike S3 saw 45-58 fps through the host and the tablet decoding faster,
 Decision: Treat ~50 fps at 60 Hz on evdi as a property of KWin's evdi commit path, not an encoder bug. Do not spend time optimizing H.264/NVENC frame rate for this; the encoder already fits comfortably inside the interval. Keep evdi for extended outputs. The path to the panel's full refresh rate is a KWin screen-cast backend (PipeWire/DMA-BUF, no evdi copy, and the 6.7 screencast limiter is fixed in Plasma 6.8), which stays the documented fallback from ADR-0003 and needs its own design work (portal permission flow). A host-only higher-refresh virtual mode with "encode the newest frame at the tablet's 60 Hz" is a second option, but it needs the capture cadence decoupled from the stream mode and is not planned yet.
 Consequences: Latency work should target capture freshness, queueing and decode, not encoder throughput. Re-run `just evdi-rate` after KWin/evdi updates; if the copy stops being counted per frame, the ceiling disappears and this ADR can be revisited. Because the tablet advertises only 60 Hz modes, a 165 Hz virtual output cannot be selected through the current protocol without a separate design decision.
 
+Update (2026-12-03, same day): a scratch evdi patch that sends the pageflip at commit removes the copy from the frame-clock critical path and raises the steady-state commit rate to ~65 fps at 60 Hz (`docs/bench/2026-12-03-evdi-capture-rate.md`). A `FrameCadence` gate in the pipeline now encodes at the stream's declared refresh, so the patch can be evaluated for shipping. The packaging decision (vendor/patch/upstream) and the 72 Hz alternative are still open.
+
 ---
 
 ## Template

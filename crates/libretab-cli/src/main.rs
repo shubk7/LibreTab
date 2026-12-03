@@ -253,10 +253,11 @@ fn print_status(status: &DaemonStatus) {
     }
     if let Some(stats) = status.stats {
         println!(
-            "Pipeline: {} captured, {} encoded, {} unchanged, {} dropped, last encode {} us",
+            "Pipeline: {} captured, {} encoded, {} unchanged, {} cadence, {} dropped, last encode {} us",
             stats.frames_captured,
             stats.frames_encoded,
             stats.frames_skipped_unchanged,
+            stats.frames_skipped_cadence,
             stats.packets_dropped,
             stats.last_encode_us
         );
@@ -417,6 +418,7 @@ mod tests {
             frames_captured: 1,
             frames_encoded: 1,
             frames_skipped_unchanged: 0,
+            frames_skipped_cadence: 0,
             packets_dropped: 0,
             last_encode_us: 1000,
             latency,

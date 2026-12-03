@@ -49,16 +49,15 @@ does not depend on resolution (1080p 1:1, 1200p 1:1 and the 2000x1200 scaled
 mirror all land at 48-50 fps), and neither process is CPU-saturated, so it is
 not pixel throughput, scaling or the encoder.
 
-The cause is in the compositor's evdi commit path. KWin's commit thread submits
-the frame, and the evdi kernel module copies the composed framebuffer into the
-client buffer synchronously (`evdi_painter_commit_ioctl`); the pageflip event
-is sent only after that copy (`evdi_painter_set_vblank`). KWin's render loop
-takes the pageflip timestamp as the frame's presentation time and schedules the
-next frame one vblank after it (`RenderLoopPrivate::notifyVblank` /
-`scheduleRepaint`). The copy therefore adds to the interval instead of
-overlapping it. KWin's safety margin can absorb at most 3 ms of this
-(`drm_commit_thread.cpp`), which is why a 60 Hz virtual output settles at
-~50 fps.
+The cause is evdi's deferred page flip. `evdi_painter_set_vblank()` stores the
+pageflip event whenever there are dirty rectangles instead of sending it; the
+client's `evdi_painter_grabpix_ioctl()` copies the composed framebuffer and only
+then sends the stored event. KWin's render loop takes that event's timestamp as
+the frame's presentation time and schedules the next frame one vblank after it
+(`RenderLoopPrivate::notifyVblank` / `scheduleRepaint`). The copy therefore adds
+to the interval instead of overlapping it. KWin's safety margin can absorb at
+most 3 ms of this (`drm_commit_thread.cpp`), which is why a 60 Hz virtual output
+settles at ~50 fps.
 
 The encoder was never the limit: at 2000x1200 it takes ~7-9 ms in a release
 build, well inside a 16.7 ms frame. With the compositor offering at most ~50
@@ -79,11 +78,46 @@ fallback in ADR-0003.
    permission flow and belongs in a later milestone.
 3. A host-only higher-refresh virtual mode (the panel runs at 165 Hz natively)
    could make capture fresher, but a 60 Hz tablet still shows 60 fps, and the
-   tablet currently advertises only 60 Hz modes. Decoupling capture cadence
-   from the stream mode, and encoding only the newest frame, are design work
-   that needs its own ADR before implementation.
+   tablet currently advertises only 60 Hz modes. The pipeline now gates encoded
+   frames to the stream refresh (`FrameCadence`), so a faster capture no longer
+   over-delivers; what remains is the capture/stream mode split that gives the
+   virtual output a higher refresh than the tablet's stream mode. That split
+   needs its own ADR before implementation.
 4. Re-run this measurement after a KWin or evdi update; if the commit path
    stops counting the copy, the 50 fps ceiling should disappear.
+
+## Follow-up (2026-12-03): complete the page flip at commit
+
+`evdi_painter_set_vblank()` defers the flip only to keep the compositor from
+reusing the scanout buffer while the client copies it. A scratch patch (not
+upstream) sends the flip at commit and lets the copy overlap the following
+frame. It was built with the same clang flags as the stock module and measured
+with the test pattern already running (30 s, 1920x1200@60 1:1 mirror):
+
+| Source | Frames / time | Mean | Interval p50 | Steady state |
+|---|---|---|---|---|
+| 60 fps | 1788 / 30.01 s | 59.6 fps | 15.4 ms | ~65 fps |
+| 120 fps | 1791 / 30.01 s | 59.7 fps | 15.5 ms | ~65 fps |
+
+The first ~7 s are the mirror setup; from second 10 on the per-second counter
+is a steady 65-66, so the ~50 fps ceiling is gone. The 65 fps is KWin's safety
+margin: the flip timestamp is now the commit time, which is
+`targetPageflipTime - safetyMargin`, and the next target is one vblank after
+that timestamp, so the frame clock runs slightly fast. The patch alone
+therefore over-delivers for a 60 Hz stream.
+
+`DisplayPipeline` now has a `FrameCadence` gate
+(`crates/libretab-core/src/pipeline.rs`) that encodes at most one frame per
+stream interval, using the capture timestamps. A 65 Hz capture yields exactly
+60 encoded frames per second; a 30 Hz capture passes through unchanged. The
+gate is required before the patch can ship: without it the host would send
+~65 fps into a stream whose `StartDisplay` mode says 60 Hz.
+
+The patch is currently a scratch build under
+`~/.local/share/libretab/evdi-flip/`, not committed. Carrying it needs a
+packaging decision (vendor the patch, document a DKMS patch, or upstream it).
+The no-patch alternative is a 72 Hz virtual mode plus the same gate, which
+needs the capture/stream mode split from ADR-0026.
 
 ## Reproduce
 

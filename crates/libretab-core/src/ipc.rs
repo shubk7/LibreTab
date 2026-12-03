@@ -23,8 +23,9 @@ use crate::settings::Settings;
 /// garbage instead of reporting [`IpcError::VersionMismatch`].
 ///
 /// History: 1 = initial schema, 2 = `PipelineSnapshot` gained `latency`,
-/// 3 = `DaemonStatus` gained `settings` and `SetSettings` was added.
-pub const IPC_VERSION: u16 = 3;
+/// 3 = `DaemonStatus` gained `settings` and `SetSettings` was added,
+/// 4 = `PipelineSnapshot` gained `frames_skipped_cadence`.
+pub const IPC_VERSION: u16 = 4;
 
 /// Maximum serialized size of a single IPC request or response (1 MiB).
 pub const MAX_IPC_MESSAGE: usize = 1024 * 1024;
@@ -269,6 +270,8 @@ pub struct PipelineSnapshot {
     pub frames_encoded: u64,
     /// Frames skipped because nothing changed.
     pub frames_skipped_unchanged: u64,
+    /// Frames skipped because capture ran ahead of the stream refresh.
+    pub frames_skipped_cadence: u64,
     /// Video packets dropped under back-pressure.
     pub packets_dropped: u64,
     /// Last encode duration in microseconds.
@@ -283,6 +286,7 @@ impl From<PipelineStats> for PipelineSnapshot {
             frames_captured: s.frames_captured,
             frames_encoded: s.frames_encoded,
             frames_skipped_unchanged: s.frames_skipped_unchanged,
+            frames_skipped_cadence: s.frames_skipped_cadence,
             packets_dropped: s.packets_dropped,
             last_encode_us: s.last_encode_us,
             latency: s.latency,

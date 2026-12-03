@@ -166,10 +166,11 @@ pub fn stream_text(status: &DaemonStatus) -> String {
 pub fn counters_text(status: &DaemonStatus) -> String {
     match status.stats {
         Some(stats) => format!(
-            "{} captured  ·  {} encoded  ·  {} unchanged  ·  {} dropped  ·  last encode {:.1} ms",
+            "{} captured  ·  {} encoded  ·  {} unchanged  ·  {} cadence  ·  {} dropped  ·  last encode {:.1} ms",
             stats.frames_captured,
             stats.frames_encoded,
             stats.frames_skipped_unchanged,
+            stats.frames_skipped_cadence,
             stats.packets_dropped,
             f64::from(stats.last_encode_us) / 1000.0
         ),

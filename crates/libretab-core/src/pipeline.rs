@@ -90,6 +90,8 @@ pub enum StepOutcome {
     Idle,
     /// A frame arrived with no dirty rectangles and no pending keyframe request.
     SkippedUnchanged,
+    /// A frame arrived, but the stream cadence has not reached the next slot.
+    SkippedCadence,
     /// A frame was submitted to the encoder.
     Encoded {
         /// Number of encoded packets queued.
@@ -106,6 +108,8 @@ pub struct PipelineStats {
     pub frames_captured: u64,
     /// Frames skipped because nothing changed (`dirty_rects` empty).
     pub frames_skipped_unchanged: u64,
+    /// Frames skipped because the capture ran ahead of the stream refresh.
+    pub frames_skipped_cadence: u64,
     /// Frames submitted to the encoder.
     pub frames_encoded: u64,
     /// Video packets dropped by the bounded outgoing queue.
@@ -114,6 +118,56 @@ pub struct PipelineStats {
     pub last_encode_us: u32,
     /// Rolling per-stage timings, refreshed at most every [`LATENCY_ROLLUP`].
     pub latency: LatencySnapshot,
+}
+
+/// Paces encoded frames to the tablet's declared refresh.
+///
+/// The capture side can run faster than the stream. KWin commits an evdi
+/// output at its own frame-clock rate, which can exceed the mode's nominal
+/// refresh, and a future backend may deliver more frames than the tablet
+/// advertised. Encoding every captured frame would send more frames per
+/// second than the stream declares, wasting bitrate and decoder work. This
+/// gate accepts at most one frame per stream interval, using the capture
+/// timestamps as the clock, and leaves a slower capture untouched.
+#[derive(Debug, Clone, Copy)]
+struct FrameCadence {
+    /// Stream frame interval in microseconds.
+    interval_us: u64,
+    /// Capture timestamp at which the next frame may be encoded.
+    next_us: u64,
+    /// False until the first frame establishes the stream's time origin.
+    started: bool,
+}
+
+impl FrameCadence {
+    fn new(refresh_mhz: u32) -> Self {
+        Self {
+            interval_us: 1_000_000_000 / u64::from(refresh_mhz.max(1)),
+            next_us: 0,
+            started: false,
+        }
+    }
+
+    /// True if the frame at `pts_us` should be encoded.
+    ///
+    /// `force` bypasses the deadline for a keyframe or a mode change but
+    /// still advances it, so the following frames stay on the new cadence.
+    fn accept(&mut self, pts_us: u64, force: bool) -> bool {
+        if !force && self.started && pts_us < self.next_us {
+            return false;
+        }
+        if !self.started {
+            self.started = true;
+            self.next_us = pts_us;
+        }
+        self.next_us = self.next_us.saturating_add(self.interval_us);
+        if self.next_us <= pts_us {
+            // A capture stall or a slower source must not build a backlog of
+            // frames to encode back to back.
+            self.next_us = pts_us.saturating_add(self.interval_us);
+        }
+        true
+    }
 }
 
 /// Drives capture -> encode -> prioritized [`OutgoingQueue`] for one display session.
@@ -130,6 +184,7 @@ pub struct DisplayPipeline<D: DisplayBackend, F> {
     queue: OutgoingQueue,
     packets: Vec<EncodedPacket>,
     force_keyframe: bool,
+    cadence: FrameCadence,
     stats: PipelineStats,
     capture_times: TimingWindow,
     encode_times: TimingWindow,
@@ -203,6 +258,7 @@ where
             queue,
             packets: Vec::with_capacity(4),
             force_keyframe: true,
+            cadence: FrameCadence::new(preferred.refresh_mhz),
             stats: PipelineStats::default(),
             capture_times: TimingWindow::default(),
             encode_times: TimingWindow::default(),
@@ -231,6 +287,7 @@ where
             queue,
             packets,
             force_keyframe,
+            cadence,
             stats,
             capture_times,
             encode_times,
@@ -270,6 +327,7 @@ where
 
             *encoder = Some(encoder_factory(frame_mode, config)?);
             *active_mode = frame_mode;
+            *cadence = FrameCadence::new(frame_mode.refresh_mhz);
             *force_keyframe = true;
             mode_changed = true;
         }
@@ -280,6 +338,10 @@ where
         }
 
         let keyframe = *force_keyframe;
+        if !cadence.accept(frame.pts_us, keyframe || mode_changed) {
+            stats.frames_skipped_cadence += 1;
+            return Ok(StepOutcome::SkippedCadence);
+        }
         *force_keyframe = false;
 
         packets.clear();
@@ -495,7 +557,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use libretab_display::{FakeDisplay, FakeFrameBehavior};
+    use libretab_display::{CapturedFrame, DirtyRect, FakeDisplay, FakeFrameBehavior, PixelFormat};
     use libretab_encode::{EncoderConfig, RawFrame};
     use libretab_proto::messages::{Decoder, InputCapabilities, MediaCapabilities};
 
@@ -594,6 +656,114 @@ mod tests {
             },
             app_version: "0.1.0".into(),
         }
+    }
+
+    /// A backend that delivers dirty frames at a fixed rate, independent of
+    /// the stream mode. Used to check that the cadence gate throttles a
+    /// compositor that commits faster than the tablet's refresh.
+    struct FastDisplay {
+        mode: DisplayMode,
+        step_us: u64,
+        pts_us: u64,
+        buffer: Vec<u8>,
+        rects: Vec<DirtyRect>,
+    }
+
+    impl FastDisplay {
+        fn new(mode: DisplayMode, step_us: u64) -> Self {
+            Self {
+                mode,
+                step_us,
+                pts_us: 0,
+                buffer: vec![0; usize::from(mode.width) * usize::from(mode.height) * 4],
+                rects: vec![DirtyRect::full(
+                    u32::from(mode.width),
+                    u32::from(mode.height),
+                )],
+            }
+        }
+    }
+
+    impl DisplayBackend for FastDisplay {
+        fn name(&self) -> &'static str {
+            "fast-test"
+        }
+
+        fn create_output(
+            &mut self,
+            _name: &str,
+            _modes: &[DisplayMode],
+            _preferred: DisplayMode,
+        ) -> std::result::Result<OutputId, DisplayError> {
+            Ok(OutputId::from_raw(1))
+        }
+
+        fn next_frame(
+            &mut self,
+            _id: OutputId,
+            _timeout: Duration,
+        ) -> std::result::Result<Option<CapturedFrame<'_>>, DisplayError> {
+            let pts_us = self.pts_us;
+            self.pts_us = self.pts_us.saturating_add(self.step_us);
+            Ok(Some(CapturedFrame {
+                mode: self.mode,
+                format: PixelFormat::Bgra8,
+                stride: usize::from(self.mode.width) * 4,
+                data: &self.buffer,
+                pts_us,
+                dirty_rects: &self.rects,
+            }))
+        }
+
+        fn active_mode(
+            &self,
+            _id: OutputId,
+        ) -> std::result::Result<Option<DisplayMode>, DisplayError> {
+            Ok(Some(self.mode))
+        }
+
+        fn destroy_output(&mut self, _id: OutputId) -> std::result::Result<(), DisplayError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cadence_throttles_a_fast_backend_to_the_stream_rate() {
+        let mode = DisplayMode {
+            width: 16,
+            height: 16,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FastDisplay::new(mode, 1_000_000_000 / 65_000),
+            "FastTab",
+            &caps(vec![mode], true),
+            PipelineConfig::default(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        let mut encoded = 0;
+        for _ in 0..650 {
+            if matches!(
+                pipeline.step(Duration::from_millis(1)).expect("step"),
+                StepOutcome::Encoded { .. }
+            ) {
+                encoded += 1;
+            }
+            // The daemon drains after every step; do the same so back-pressure
+            // does not force extra keyframes and skew the count.
+            while pipeline.queue_mut().pop().is_some() {}
+        }
+
+        let stats = pipeline.stats();
+        assert!((595..=605).contains(&encoded), "encoded {encoded}");
+        assert_eq!(stats.frames_captured, 650);
+        assert_eq!(stats.frames_encoded, encoded);
+        assert_eq!(stats.frames_skipped_cadence, 650 - encoded);
+
+        pipeline.finish(None).expect("finish");
     }
 
     #[test]
@@ -710,6 +880,40 @@ mod tests {
         assert_eq!(stats.frames_encoded, 1);
 
         pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn cadence_holds_the_stream_rate_when_capture_runs_faster() {
+        let mut cadence = FrameCadence::new(60_000);
+        // 65 Hz capture for 10 simulated seconds.
+        let step_us = 1_000_000_000 / 65_000;
+        let mut accepted = 0;
+        let mut pts_us = 0;
+        for _ in 0..650 {
+            if cadence.accept(pts_us, false) {
+                accepted += 1;
+            }
+            pts_us += step_us;
+        }
+        assert!(
+            (595..=605).contains(&accepted),
+            "65 Hz capture produced {accepted} frames in 10 s, expected about 600"
+        );
+    }
+
+    #[test]
+    fn cadence_passes_a_slower_capture_unchanged() {
+        let mut cadence = FrameCadence::new(60_000);
+        let step_us = 1_000_000_000 / 30_000;
+        let mut accepted = 0;
+        let mut pts_us = 0;
+        for _ in 0..300 {
+            if cadence.accept(pts_us, false) {
+                accepted += 1;
+            }
+            pts_us += step_us;
+        }
+        assert_eq!(accepted, 300, "a 30 Hz capture must not be throttled");
     }
 
     #[test]
