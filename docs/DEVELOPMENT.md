@@ -251,4 +251,6 @@ Whoever hits a missing or wrong step adds or fixes the recipe/script in the same
 
 ## Troubleshooting
 
-Environment problems that are not product bugs go here (symptom, cause, fix). _None yet._
+Environment problems that are not product bugs go here (symptom, cause, fix).
+
+- **CI Android job: `Plugin [id: 'org.jetbrains.kotlin.plugin.compose'] was not found` while every other job passes.** Seen twice on 2026-12-03 with the same commit, then green on a re-run. The plugin exists on Maven Central and the Gradle Plugin Portal (check the `.pom` URL from your machine); the runner could not reach either repository at that moment. Re-run the failed jobs (`gh run rerun <id> --failed`). If it reproduces, look for a runner egress problem before changing versions or repositories.
