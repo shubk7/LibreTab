@@ -236,7 +236,8 @@ Whoever hits a missing or wrong step adds or fixes the recipe/script in the same
 ## Releases
 
 - Linux: `.tar.gz` bundle, built by `just dist` (`scripts/dist.sh`) and attached to every CI run. It contains the daemon, the CLI, the dashboard, a systemd user unit, a desktop entry with its icon, and `install.sh`/`uninstall.sh`; the udev rules join with the input milestone.
-- Windows: `.zip` bundle and the GitHub Actions release workflow are still to come.
+- `v*` tags run `.github/workflows/release.yml`, which rebuilds the bundle, refuses a tag that disagrees with the workspace version, and attaches the archive to the GitHub release (`gh release create`, notes generated from commits). Test the job without publishing by running `gh workflow run release.yml` on `main`: it builds and uploads the workflow artifact and skips the release steps.
+- Windows: `.zip` bundle is still to come (M3).
 - Later: AUR, `.deb`, `.rpm`, and a Windows installer (see ROADMAP.md).
 - Creating a tag or release is a maintainer decision.
 - Release 1.0 happens when milestone M6 is complete.
