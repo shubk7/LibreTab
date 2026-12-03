@@ -96,6 +96,13 @@ and then `pair` again from the host.
 Use a release build for anything timing-related (`cargo build --release`, then
 run `./target/release/libretabd`), because debug builds encode far slower.
 
+While streaming, `just cli status` also prints rolling p50/p95 timings for the
+host stages (`capture`, `encode`, `queue`, `send`) over the last 128 encoded
+frames. `capture` is the wait for a compositor frame, so it is roughly the
+frame period: if it sits near 20 ms while encode is a few milliseconds, the
+display backend is the limit, not the encoder. See "Component timing" in
+TESTING.md.
+
 `libretabd` stores `host.key` and `peers.bin` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
 
 `--display` picks the backend: `fake` (default, generated frames) or `evdi` (a real virtual monitor). Everything else in the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code regardless of the backend.

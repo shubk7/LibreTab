@@ -286,6 +286,18 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
             assert_eq!(status.paired_peers[0].name, "Test Tab");
             let stats = status.stats.expect("stats while connected");
             assert!(stats.frames_encoded > 0, "no frames were encoded");
+            assert!(
+                stats.latency.frames > 0,
+                "per-stage latency was not published"
+            );
+            assert!(
+                stats.latency.encode.p50_us > 0,
+                "encode timing was not recorded"
+            );
+            assert!(
+                stats.latency.send.p50_us > 0,
+                "send timing was not recorded"
+            );
         }
         other => panic!("unexpected status response: {other:?}"),
     }

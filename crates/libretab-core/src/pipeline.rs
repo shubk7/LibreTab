@@ -19,6 +19,12 @@ use libretab_proto::messages::{Capabilities, Codec, DisplayMode, Message, SetMod
 use crate::error::Error;
 use crate::outbound::{OutgoingQueue, PushError, QueuedFrame};
 use crate::session::{Session, SessionWriter};
+use crate::timing::{LatencySnapshot, TimingWindow};
+
+/// How often the rolling latency percentiles are recomputed for `stats()`.
+/// Recording is per frame, but sorting the sample windows is not, so it stays
+/// off the per-frame path.
+const LATENCY_ROLLUP: Duration = Duration::from_millis(500);
 
 /// Default target bitrate for v0 display streaming (12 Mbps).
 pub const DEFAULT_BITRATE_BPS: u32 = 12_000_000;
@@ -106,6 +112,8 @@ pub struct PipelineStats {
     pub packets_dropped: u64,
     /// Most recent encode duration in microseconds.
     pub last_encode_us: u32,
+    /// Rolling per-stage timings, refreshed at most every [`LATENCY_ROLLUP`].
+    pub latency: LatencySnapshot,
 }
 
 /// Drives capture -> encode -> prioritized [`OutgoingQueue`] for one display session.
@@ -123,6 +131,11 @@ pub struct DisplayPipeline<D: DisplayBackend, F> {
     packets: Vec<EncodedPacket>,
     force_keyframe: bool,
     stats: PipelineStats,
+    capture_times: TimingWindow,
+    encode_times: TimingWindow,
+    queue_times: TimingWindow,
+    send_times: TimingWindow,
+    last_rollup: Instant,
     destroyed: bool,
 }
 
@@ -191,6 +204,11 @@ where
             packets: Vec::with_capacity(4),
             force_keyframe: true,
             stats: PipelineStats::default(),
+            capture_times: TimingWindow::default(),
+            encode_times: TimingWindow::default(),
+            queue_times: TimingWindow::default(),
+            send_times: TimingWindow::default(),
+            last_rollup: Instant::now(),
             destroyed: false,
         })
     }
@@ -214,12 +232,17 @@ where
             packets,
             force_keyframe,
             stats,
+            capture_times,
+            encode_times,
+            queue_times,
             ..
         } = self;
 
+        let capture_started = Instant::now();
         let Some(frame) = display.next_frame(*output_id, timeout)? else {
             return Ok(StepOutcome::Idle);
         };
+        capture_times.record(capture_started.elapsed());
         stats.frames_captured += 1;
 
         let mut mode_changed = false;
@@ -271,9 +294,12 @@ where
         let elapsed_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
         stats.last_encode_us = elapsed_us;
         stats.frames_encoded += 1;
+        encode_times.record(Duration::from_micros(u64::from(elapsed_us)));
 
         let encoded_count = packets.len();
+        let queue_started = Instant::now();
         enqueue_packets(queue, packets, force_keyframe, stats)?;
+        queue_times.record(queue_started.elapsed());
 
         Ok(StepOutcome::Encoded {
             packets: encoded_count,
@@ -328,9 +354,30 @@ where
         self.active_mode
     }
 
-    /// Pipeline counters collected so far.
+    /// Record how long flushing the queued frames into the session took.
+    ///
+    /// The session writer lives outside the pipeline, so the caller times
+    /// [`Self::drain_to_writer`] and reports the duration here. Call it only
+    /// when frames were actually written, so idle polls do not dilute the
+    /// samples.
+    pub fn record_send(&mut self, elapsed: Duration) {
+        self.send_times.record(elapsed);
+    }
+
+    /// Pipeline counters collected so far, including rolling latency
+    /// percentiles (recomputed at most once per [`LATENCY_ROLLUP`]).
     #[must_use]
-    pub const fn stats(&self) -> PipelineStats {
+    pub fn stats(&mut self) -> PipelineStats {
+        if self.stats.latency.frames == 0 || self.last_rollup.elapsed() >= LATENCY_ROLLUP {
+            self.stats.latency = LatencySnapshot {
+                capture: self.capture_times.timing(),
+                encode: self.encode_times.timing(),
+                queue: self.queue_times.timing(),
+                send: self.send_times.timing(),
+                frames: u32::try_from(self.encode_times.len()).unwrap_or(u32::MAX),
+            };
+            self.last_rollup = Instant::now();
+        }
         self.stats
     }
 
@@ -627,6 +674,40 @@ mod tests {
         let switched_pkt = pipeline.queue_mut().pop().expect("switched packet");
         assert!(switched_pkt.flags.contains(FrameFlags::KEYFRAME));
         assert_eq!(pipeline.stats().frames_skipped_unchanged, 1);
+
+        pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn stats_report_per_stage_latency() {
+        let m1 = DisplayMode {
+            width: 320,
+            height: 240,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![m1], true),
+            PipelineConfig::default(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        pipeline.step(Duration::from_millis(10)).expect("step");
+        pipeline.record_send(Duration::from_micros(700));
+
+        let stats = pipeline.stats();
+        assert_eq!(stats.latency.frames, 1, "one encoded frame in the window");
+        assert_eq!(stats.latency.send.p50_us, 700);
+        assert_eq!(stats.latency.send.p95_us, 700);
+        // The stub encoder is fast but the sample must still be ordered.
+        assert!(stats.latency.encode.p50_us <= stats.latency.encode.p95_us);
+        assert!(stats.latency.capture.p50_us <= stats.latency.capture.p95_us);
+        // Recording a frame must not disturb the frame counters.
+        assert_eq!(stats.frames_captured, 1);
+        assert_eq!(stats.frames_encoded, 1);
 
         pipeline.finish(None).expect("finish");
     }

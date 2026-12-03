@@ -22,6 +22,8 @@ pub mod pipeline;
 pub mod session;
 #[cfg(feature = "host")]
 pub mod store;
+#[cfg(feature = "display")]
+pub mod timing;
 pub mod transport;
 
 #[cfg(feature = "host")]
@@ -45,4 +47,6 @@ pub use pipeline::{
 pub use session::{PendingPairing, Role, Session, SessionReader, SessionWriter};
 #[cfg(feature = "host")]
 pub use store::{StoreError, TrustStore, TrustedPeer, default_data_dir, now_unix_seconds};
+#[cfg(feature = "display")]
+pub use timing::{LatencySnapshot, StageTiming};
 pub use transport::{BoxedStream, ByteStream};

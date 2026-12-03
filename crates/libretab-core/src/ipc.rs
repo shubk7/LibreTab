@@ -16,7 +16,13 @@ use serde::{Deserialize, Serialize};
 use crate::pipeline::PipelineStats;
 
 /// Current local IPC schema version (ADR-0008).
-pub const IPC_VERSION: u16 = 1;
+///
+/// Bump this whenever a request or response layout changes: postcard is not
+/// self-describing, so a mixed-version daemon and CLI would otherwise decode
+/// garbage instead of reporting [`IpcError::VersionMismatch`].
+///
+/// History: 1 = initial schema, 2 = `PipelineSnapshot` gained `latency`.
+pub const IPC_VERSION: u16 = 2;
 
 /// Maximum serialized size of a single IPC request or response (1 MiB).
 pub const MAX_IPC_MESSAGE: usize = 1024 * 1024;
@@ -255,6 +261,8 @@ pub struct PipelineSnapshot {
     pub packets_dropped: u64,
     /// Last encode duration in microseconds.
     pub last_encode_us: u32,
+    /// Rolling per-stage latency percentiles.
+    pub latency: crate::timing::LatencySnapshot,
 }
 
 impl From<PipelineStats> for PipelineSnapshot {
@@ -265,6 +273,7 @@ impl From<PipelineStats> for PipelineSnapshot {
             frames_skipped_unchanged: s.frames_skipped_unchanged,
             packets_dropped: s.packets_dropped,
             last_encode_us: s.last_encode_us,
+            latency: s.latency,
         }
     }
 }

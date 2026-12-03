@@ -792,11 +792,19 @@ fn run_session(context: SessionContext) {
                 break;
             }
         }
-        if let Err(err) = pipeline.drain_to_writer(&mut writer) {
-            if !stop.load(Ordering::Relaxed) {
-                last_error = Some(format!("video write failed: {err}"));
+        let send_started = std::time::Instant::now();
+        match pipeline.drain_to_writer(&mut writer) {
+            Ok(sent) => {
+                if sent > 0 {
+                    pipeline.record_send(send_started.elapsed());
+                }
             }
-            break;
+            Err(err) => {
+                if !stop.load(Ordering::Relaxed) {
+                    last_error = Some(format!("video write failed: {err}"));
+                }
+                break;
+            }
         }
         {
             let mut shared = lock_shared(&shared);

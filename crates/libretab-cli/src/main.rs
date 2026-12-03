@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use libretab_core::{
     ActiveSessionInfo, ConnectionState, DaemonStatus, IpcClient, IpcRequest, IpcResponse,
-    PeerSummary, VisibleDevice, default_socket_path,
+    PeerSummary, PipelineSnapshot, StageTiming, VisibleDevice, default_socket_path,
 };
 
 fn main() -> ExitCode {
@@ -203,6 +203,7 @@ fn print_status(status: &DaemonStatus) {
             stats.packets_dropped,
             stats.last_encode_us
         );
+        print_latency(&stats);
     }
 
     if status.paired_peers.is_empty() {
@@ -217,6 +218,50 @@ fn print_status(status: &DaemonStatus) {
     if let Some(err) = &status.last_error {
         println!("Last error: {err}");
     }
+}
+
+/// Print the rolling host-side stage timings as median / p95 milliseconds.
+///
+/// The capture figure is the wait for the compositor to deliver a frame, so it
+/// approximates the frame period; it is the number to watch when the stream
+/// runs below the output's refresh rate.
+fn print_latency(stats: &PipelineSnapshot) {
+    if let Some(text) = format_latency(stats) {
+        println!("{text}");
+    }
+}
+
+fn format_latency(stats: &PipelineSnapshot) -> Option<String> {
+    let latency = stats.latency;
+    if latency.frames == 0 {
+        return None;
+    }
+    let mut lines = vec![format!(
+        "Latency over the last {} encoded frames (p50 / p95):",
+        latency.frames
+    )];
+    lines.push(stage_line(
+        "capture",
+        latency.capture,
+        "waiting for a compositor frame",
+    ));
+    lines.push(stage_line("encode", latency.encode, ""));
+    lines.push(stage_line("queue", latency.queue, ""));
+    lines.push(stage_line("send", latency.send, ""));
+    Some(lines.join("\n"))
+}
+
+fn stage_line(name: &str, timing: StageTiming, note: &str) -> String {
+    let note = if note.is_empty() {
+        String::new()
+    } else {
+        format!("  ({note})")
+    };
+    format!(
+        "  {name:<7} {:6.1} / {:6.1} ms{note}",
+        f64::from(timing.p50_us) / 1000.0,
+        f64::from(timing.p95_us) / 1000.0,
+    )
 }
 
 fn print_connected(active: &ActiveSessionInfo) {
@@ -290,4 +335,56 @@ fn print_usage() {
         "  --serial <SERIAL>     choose an ADB device when several are connected\n",
         "  -h, --help            show this help"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libretab_core::LatencySnapshot;
+
+    fn snapshot(latency: LatencySnapshot) -> PipelineSnapshot {
+        PipelineSnapshot {
+            frames_captured: 1,
+            frames_encoded: 1,
+            frames_skipped_unchanged: 0,
+            packets_dropped: 0,
+            last_encode_us: 1000,
+            latency,
+        }
+    }
+
+    #[test]
+    fn latency_is_hidden_until_frames_are_measured() {
+        assert_eq!(format_latency(&snapshot(LatencySnapshot::default())), None);
+    }
+
+    #[test]
+    fn latency_lists_every_stage_in_milliseconds() {
+        let text = format_latency(&snapshot(LatencySnapshot {
+            capture: StageTiming {
+                p50_us: 16_500,
+                p95_us: 21_000,
+            },
+            encode: StageTiming {
+                p50_us: 6_100,
+                p95_us: 8_200,
+            },
+            queue: StageTiming {
+                p50_us: 30,
+                p95_us: 90,
+            },
+            send: StageTiming {
+                p50_us: 900,
+                p95_us: 1_500,
+            },
+            frames: 128,
+        }))
+        .expect("latency text");
+
+        assert!(text.starts_with("Latency over the last 128 encoded frames"));
+        assert!(text.contains("capture   16.5 /   21.0 ms"));
+        assert!(text.contains("encode     6.1 /    8.2 ms"));
+        assert!(text.contains("queue      0.0 /    0.1 ms"));
+        assert!(text.contains("send       0.9 /    1.5 ms"));
+    }
 }
