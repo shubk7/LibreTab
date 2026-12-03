@@ -132,3 +132,49 @@ While it runs, mirror the panel onto the new `DVI-I-1` output
 (`kscreen-doctor output.DVI-I-1.mode.2000x1200@60 output.DVI-I-1.mirror.eDP-1`)
 and play full-screen 60 fps content. `just evdi-rate` wraps the build; the
 module must already be loaded.
+
+Two measurement traps learned on this bench:
+
+- `evdi_rate`'s own output is a red herring unless KWin actually enables it.
+  When the daemon is not running, kscreen leaves the fresh output unenabled
+  and the example still receives ~26 fps of frames, which says nothing about
+  a real session. The numbers that matter come from a real `libretabd`
+  session (its output shows up in `kscreen-doctor -o` as enabled with
+  `replication source` set).
+- The capture rate tracks the desktop workload, not a fixed ceiling. Same
+  machine, same patched module, real daemon session: full-screen 60 fps
+  content 62-65 fps, a spinning GL window 47-57 fps, a terminal printing
+  timestamps ~26-27 fps (KWin misses every other vblank deadline on small
+  sporadic damage; `evdi_rate`'s interval p50 sits at exactly 2 vblanks). The
+  stream can only ever show what the compositor commits.
+
+## Follow-up (2026-12-03): encoder budget under load (B-014)
+
+With the compositor no longer the only limiter, the encoder had to fit the
+frame budget too. Per-stage timing of the old three-pass conversion, under
+the same desktop load:
+
+| Stage | Old (3 passes) | New (1 pass) |
+|---|---|---|
+| convert (BGRA→YUV420P, 2000x1200) | ~7.4 ms | ~2.6 ms |
+| NVENC `send_frame` | ~2.4 ms | ~2.6 ms |
+| encode p50 (`libretab status`) | 14-15 ms | 5.1 ms |
+
+The old conversion walked the 9.6 MB capture buffer once per plane, so the
+second and third passes always read cache-evicted lines; the synthetic bench
+hid this because a warm, isolated frame encodes faster than a freshly
+captured one. Capture + encode + send now totals ~7.7 ms against the 16.7 ms
+budget, and the compositor's own slack no longer competes with a CPU-bound
+conversion (B-014 for the ledger entry).
+
+A parallel conversion (row pairs over up to 8 scoped threads) was built and
+rejected: it converted 2 ms faster on its own but stalled NVENC's input
+upload by ~6 ms — freshly dirtied cache lines from many cores collide with
+the DMA read — so total encode time went from 5.7 ms to 10.6 ms. The shipped
+converter is single-threaded on purpose.
+
+End-to-end acceptance, real daemon + Tab S6 Lite, patched module,
+full-screen 60 fps content, this conversion: capture 62-65 fps, stream
+57-60 fps (`FrameCadence` skips ~5 fps of surplus capture; KWin misses the
+occasional vblank under load), 0 dropped packets, encode p50 5.1 ms,
+glass-to-glass dominated by the same 33-83 ms envelope as before.

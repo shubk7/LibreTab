@@ -32,6 +32,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-011 | fixed | android | Android | The app drew its status text and pairing code in near-black on the dark window, so only the buttons were visible while pairing | `262032b` |
 | B-012 | wontfix | display | Linux, KWin 6.8.3 | A mirrored evdi output stops receiving commits when the laptop's mode differs from it in both width and height, freezing the stream until the mode changes again (KWin bug) | n/a |
 | B-013 | fixed | gui | Linux (KDE) | The dashboard hardcoded light card colours, so with a dark Plasma scheme its labels, SpinBox values and buttons were white on white and invisible | this commit |
+| B-014 | fixed | encoding | Linux | The BGRA→YUV conversion took ~7.4 ms per frame under compositor load, pushing capture+encode to ~15 ms against a 16.7 ms frame budget | this commit |
 
 ## Entries
 
@@ -175,6 +176,21 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Fix: `262032b`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
 - Regression test: manual, checked with `adb screencap` that the pairing code is visible and matches the CLI. Reason no automated test: the app has no Compose UI test harness (Robolectric or instrumentation) yet, and this defect is about rendered colours, so a plain JVM test cannot see it. Adding that harness is worthwhile before the UI grows.
 - Notes: the manifest theme and the Compose theme must agree; the `Surface` keeps rendering correct regardless of the platform window colour.
+
+### B-014: Encoder conversion dominated the frame budget under load
+
+- Status: fixed
+- Area: encoding
+- Platform: Linux (all hosts; the maths is platform-independent)
+- Found: 2026-12-03, on the M1 acceptance run for the patched-evdi 60 fps stream, by per-stage timing (`libretab status` plus a temporary in-encoder probe)
+- Steps to reproduce: stream a real desktop at 2000x1200@60 with motion on screen and watch `libretab status`; encode p50 sat at 14-15 ms whenever the compositor was busy, versus ~6.6 ms for the same encoder fed a synthetic frame in isolation.
+- Expected: capture + encode + send well inside the 16.7 ms frame budget.
+- Actual: ~15 ms serial path; the stream rate then depended entirely on how much slack the compositor had.
+- Evidence: probe of the encoder internals under load: `convert ~7.4 ms, send ~2.4 ms` — the CPU-side BGRA→YUV420P pass, not the hardware encoder, was two thirds of the cost. The standalone bench (`crates/libretab-encode/examples/bench_encode.rs`) had hidden this because a warm synthetic frame encodes faster than a freshly captured one.
+- Root cause: `convert.rs` walked the 9.6 MB capture buffer three times (once per plane) with scalar per-pixel maths, so passes two and three always read cache-evicted lines.
+- Fix: this commit. One pass computes both luma rows and the averaged chroma row per source row pair (3.2 ms including the copy into the ffmpeg frame). A parallel variant (row pairs over up to 8 scoped threads) converted 2 ms faster on its own but stalled the NVENC input upload by ~6 ms — freshly dirtied cache lines from many cores collide with the DMA read — and total encode time went from 5.7 ms to 10.6 ms, so it was dropped. The encoder crate also forbids `unsafe` (workspace lint), so the single pass writes scratch planes that are then copied into ffmpeg's frame with three `copy_from_slice` calls; no plane borrows overlap.
+- Regression test: `crates/libretab-encode/src/convert.rs::tests` (values, padded strides, row-pair ownership). The performance claim is not covered by an automated test — timing assertions are flaky in CI — it is recorded with reproduction steps in `docs/bench/2026-12-03-evdi-capture-rate.md` and measurable any time with the `bench_encode` example.
+- Notes: measured matrix (threads × load) in the bench doc. Related: ADR-0026 (capture, not encode, limits the stream).
 
 ### B-013: Dashboard text was white on white with a dark desktop colour scheme
 - Status: fixed

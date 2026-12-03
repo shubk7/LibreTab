@@ -12,7 +12,7 @@ use ffmpeg::format::Pixel;
 use ffmpeg::{Dictionary, Rational, codec, color, frame, picture};
 use ffmpeg_next as ffmpeg;
 
-use crate::convert::{self, Chroma};
+use crate::convert;
 use crate::error::EncodeError;
 use crate::{EncodedPacket, Encoder, EncoderConfig, PixelFormat, RawFrame};
 
@@ -36,8 +36,17 @@ pub struct FfmpegEncoder {
     backend: &'static str,
     time_base: Rational,
     /// YUV420P frame reused every call. Its buffers are sized once by
-    /// [`frame::Video::new`]; conversion writes directly into them.
+    /// [`frame::Video::new`]; conversion writes into it via the scratch
+    /// planes below.
     converted: frame::Video,
+    /// Scratch planes the BGRA conversion fills directly. ffmpeg's frame
+    /// cannot take three simultaneous mutable plane borrows, and the encoder
+    /// crate forbids `unsafe`, so the conversion targets these and each plane
+    /// is then copied in with one `copy_from_slice`. The strides match
+    /// `converted` exactly, so the copies are flat and cheap.
+    y_plane: Vec<u8>,
+    cb_plane: Vec<u8>,
+    cr_plane: Vec<u8>,
     flushed: bool,
 }
 
@@ -112,7 +121,12 @@ impl FfmpegEncoder {
 
         let encoder = context.open_with(candidate_options(name, config))?;
         let time_base = encoder.time_base();
-        let converted = frame::Video::new(Pixel::YUV420P, config.width, config.height);
+        let mut converted = frame::Video::new(Pixel::YUV420P, config.width, config.height);
+        // Scratch planes sized to ffmpeg's own plane buffers, so the final
+        // copy per plane is a single `copy_from_slice` with equal lengths.
+        let y_plane = vec![0u8; converted.data_mut(0).len()];
+        let cb_plane = vec![0u8; converted.data_mut(1).len()];
+        let cr_plane = vec![0u8; converted.data_mut(2).len()];
 
         Ok(Self {
             encoder,
@@ -120,6 +134,9 @@ impl FfmpegEncoder {
             backend: name,
             time_base,
             converted,
+            y_plane,
+            cb_plane,
+            cr_plane,
             flushed: false,
         })
     }
@@ -152,14 +169,27 @@ impl FfmpegEncoder {
         Ok(())
     }
 
-    /// Write the frame's BGRA pixels into the planed YUV420P frame.
+    /// Convert the frame's BGRA pixels into YUV420P and move them into the
+    /// reused ffmpeg frame.
     fn convert(&mut self, source: &RawFrame<'_>) {
-        let y_stride = self.converted.stride(0);
-        convert::fill_y(source, self.converted.data_mut(0), y_stride);
-        let u_stride = self.converted.stride(1);
-        convert::fill_chroma(source, self.converted.data_mut(1), u_stride, Chroma::Cb);
-        let v_stride = self.converted.stride(2);
-        convert::fill_chroma(source, self.converted.data_mut(2), v_stride, Chroma::Cr);
+        let strides = convert::YuvStrides {
+            y: self.converted.stride(0),
+            cb: self.converted.stride(1),
+            cr: self.converted.stride(2),
+        };
+        {
+            let mut planes = convert::YuvPlanes {
+                y: &mut self.y_plane,
+                cb: &mut self.cb_plane,
+                cr: &mut self.cr_plane,
+            };
+            convert::bgra_to_yuv420(source, &mut planes, strides);
+        }
+        // The scratch planes were sized from `data_mut` at open, so every
+        // copy here is exact.
+        self.converted.data_mut(0).copy_from_slice(&self.y_plane);
+        self.converted.data_mut(1).copy_from_slice(&self.cb_plane);
+        self.converted.data_mut(2).copy_from_slice(&self.cr_plane);
     }
 
     /// Convert microseconds to the encoder's own time base.

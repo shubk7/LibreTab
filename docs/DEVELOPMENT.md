@@ -170,6 +170,8 @@ export LD_LIBRARY_PATH=$PWD/target/evdi-patched/library
 
 `packaging/evdi/README.md` explains what the patch changes, the scanout-buffer risk and how to remove it (ADR-0027). The daemon must use `libevdi` from the same build as the module.
 
+Two measurement notes for rate debugging (`docs/bench/2026-12-03-evdi-capture-rate.md` has the full numbers): the capture rate tracks the desktop workload (full-screen 60 fps content 62-65 fps, a spinning GL window 47-57, small terminal damage ~26 — KWin misses vblank deadlines on sporadic damage), and `evdi_rate`'s own output is not a valid proxy unless KWin has enabled it; measure inside a real `libretabd` session. To time the encoder alone (convert + encode, worst-case input), run `cargo run --release -p libretab-encode --features ffmpeg --example bench_encode`.
+
 Mirroring has a KWin 6.8.3 caveat (B-012): if the mirrored laptop output switches to a mode whose width *and* height both differ from the evdi output's mode (for example 1920x1080 or 1280x720 while the virtual output is 2000x1200), KWin stops committing frames to the virtual output and the stream freezes until the mode changes again. Modes that share one dimension keep working (1920x1200 or 1600x1200 against 2000x1200, 1280x720 against 1280x800). For mirroring, give the virtual output a matching mode in the display settings, or use an extended layout instead.
 
 ### Android app

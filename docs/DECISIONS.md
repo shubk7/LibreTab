@@ -157,6 +157,8 @@ Consequences: Latency work should target capture freshness, queueing and decode,
 
 Update (2026-12-03, same day): a pageflip-at-commit evdi patch removes the copy from the frame-clock critical path and raises the steady-state commit rate to ~65 fps at 60 Hz (`docs/bench/2026-12-03-evdi-capture-rate.md`). A `FrameCadence` gate in the pipeline now encodes at the stream's declared refresh, so the extra capture rate does not over-deliver. ADR-0027 records the decision to vendor the patch as an opt-in build; the higher-refresh capture mode is not planned.
 
+Update (2026-12-03, later): the commit rate is workload-dependent, not a fixed ceiling — 62-65 fps with full-screen 60 fps content, 47-57 with a spinning GL window, ~26 with small terminal damage (KWin misses every other vblank deadline there). The stream follows the compositor. Separately, the encoder was measured under load (B-014): the three-pass BGRA→YUV conversion took ~7.4 ms/frame and pushed the serial path to ~15 ms; a single-pass conversion brought encode p50 to ~5.1 ms and capture+encode+send to ~7.7 ms. "Do not chase encoder frame rate" still holds — the optimization was about latency headroom and CPU/memory contention with the compositor, and the converter is deliberately single-threaded because a parallel one stalled the NVENC upload.
+
 ---
 
 ## ADR-0027: Carry the pageflip-at-commit evdi patch as an opt-in build
