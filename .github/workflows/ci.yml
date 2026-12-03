@@ -148,6 +148,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          # Gradle's dependency cache is large and every job otherwise starts
+          # by downloading the same plugins; keeping it also survives a blip
+          # in one of the repositories.
+          cache: gradle
 
       - name: Install Rust (pinned by rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@master
