@@ -55,8 +55,10 @@ LD_LIBRARY_PATH=target/evdi-patched/library just daemon -- --display evdi
 
 `libevdi` must come from the same source as the module; the ioctl ABI is
 versioned and the module prints its version on load. Unload with `sudo rmmod
-evdi` after the session. Xwayland may hold the card, in which case log out or
-reboot; never use `rmmod -f`.
+evdi` after the session. Xwayland holds the card once a session has run, and
+KWin respawns it too fast for an in-session swap (see
+`docs/bench/2026-12-03-evdi-capture-rate.md`), so switch modules right after
+a boot or at a logout; never use `rmmod -f`.
 
 ## License
 

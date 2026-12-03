@@ -1,27 +1,39 @@
 #!/usr/bin/env bash
-# Build a patched evdi module and libevdi that complete the pageflip at commit.
+# Build an evdi module and libevdi from the vendored v1.15.1 source.
 #
-# Stock evdi defers the pageflip until the client copies the framebuffer, which
-# adds the copy to every frame interval and caps a 60 Hz KWin output at ~50 fps.
-# See packaging/evdi/README.md and ADR-0027.
+# With --stock this builds the unmodified upstream module into
+# target/evdi-stock, the baseline for the capture-rate comparison in
+# docs/bench/2026-12-03-evdi-capture-rate.md. Without it, the pageflip-at-
+# commit patch is applied and the build lands in target/evdi-patched; stock
+# evdi defers the pageflip until the client copies the framebuffer, which
+# adds the copy to every frame interval and caps a 60 Hz KWin output at
+# ~50 fps. See packaging/evdi/README.md and ADR-0027.
 #
-# Usage: scripts/evdi/build-patched.sh [source-dir]
+# Usage: scripts/evdi/build-patched.sh [--stock] [source-dir]
 #
 # source-dir defaults to a shallow clone of evdi v1.15.1 in target/evdi-src.
-# The patched build lands in target/evdi-patched. This script only builds; it
-# never loads the module or asks for root.
+# This script only builds; it never loads the module or asks for root.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 version=v1.15.1
 patch_file="$repo_root/packaging/evdi/0001-pageflip-at-commit.patch"
-src=${1:-"$repo_root/target/evdi-src"}
-build="$repo_root/target/evdi-patched"
 
-[ -f "$patch_file" ] || {
-    echo "error: missing $patch_file" >&2
-    exit 1
-}
+stock=false
+if [ "${1:-}" = "--stock" ]; then
+    stock=true
+    shift
+fi
+src=${1:-"$repo_root/target/evdi-src"}
+if $stock; then
+    build="$repo_root/target/evdi-stock"
+else
+    build="$repo_root/target/evdi-patched"
+    [ -f "$patch_file" ] || {
+        echo "error: missing $patch_file" >&2
+        exit 1
+    }
+fi
 
 if [ ! -d "$src/module" ]; then
     echo "evdi source not found at $src; cloning $version"
@@ -43,7 +55,11 @@ rm -rf "$build"
 mkdir -p "$build"
 git -C "$src" archive "$version" | tar -x -C "$build"
 
-patch -d "$build" -p1 < "$patch_file"
+if $stock; then
+    echo "building stock evdi (no patch)"
+else
+    patch -d "$build" -p1 < "$patch_file"
+fi
 
 # CachyOS kernels are clang-built, so GCC cannot parse the kernel's -mllvm
 # flags: use LLVM=1. The module's -Wextra also trips on kernel headers, so
@@ -59,5 +75,5 @@ echo "libevdi: $build/library/libevdi.so.1.15.1"
 echo
 echo "Load it (needs root):"
 echo "  sudo insmod $build/module/evdi.ko initial_device_count=1"
-echo "Run the daemon against the patched library:"
+echo "Run the daemon against this build's library:"
 echo "  LD_LIBRARY_PATH=$build/library libretab daemon --display evdi"

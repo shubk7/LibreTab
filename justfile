@@ -70,6 +70,10 @@ evdi-rate *args:
 evdi-patch *args:
     @bash scripts/evdi/build-patched.sh {{ args }}
 
+# Build unmodified stock evdi + libevdi, the baseline for capture-rate comparisons
+evdi-stock *args:
+    @bash scripts/evdi/build-patched.sh --stock {{ args }}
+
 # Build the Rust shared library and generate the Kotlin bindings (default arm64-v8a)
 android-rust *abis:
     bash scripts/android/build-rust.sh {{ abis }}

@@ -47,6 +47,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just evdi-test` | Tier 2: create an evdi output and capture frames on the real desktop (needs the module loaded; not part of CI) |
 | `just evdi-rate` | Tier 3: measure the compositor's commit cadence on an evdi output (release build; needs the module loaded and a mirrored/moving desktop) |
 | `just evdi-patch` | Build the pageflip-at-commit evdi module and libevdi from the vendored patch (opt-in; loading it needs root) |
+| `just evdi-stock` | Build unmodified stock evdi + libevdi into `target/evdi-stock`, the baseline for capture-rate comparisons |
 | `just android-rust` | Build `liblibretab_android.so` and generate the UniFFI Kotlin bindings (extra ABIs as arguments, e.g. `just android-rust arm64-v8a x86_64`) |
 | `just android` | Build the Android debug APK (runs `android-rust` first) |
 | `just android-test` | Kotlin lint (ktlint, detekt) and JVM unit tests |
@@ -270,3 +271,4 @@ Environment problems that are not product bugs go here (symptom, cause, fix).
 
 - **CI Android job: `Plugin [id: 'org.jetbrains.kotlin.plugin.compose'] was not found` while every other job passes.** Seen three times on 2026-12-03 from the same runner pool, while the plugin resolved from a fresh Gradle home on the dev machine. Maven Central rate-limits GitHub-hosted runner addresses with 403/429, which Gradle reports as a missing artifact. The Android build now asks Google's official Maven Central mirror first and caches Gradle in CI; if it still happens, re-run the failed jobs (`gh run rerun <id> --failed`) and check `--info` output for the HTTP status before changing versions.
 - **`sudo rmmod evdi` fails with `Module evdi is in use` after a measurement, even though the virtual output is gone.** Seen on 2026-12-03: Xwayland had `/dev/dri/card2` open because it enumerates every DRM card, so the module refcount stayed at 4. The output itself is gone and the desktop is unaffected; leave the module loaded until the next logout/reboot, or stop the Xwayland session. Do not use `rmmod -f`.
+- **Killing Xwayland does not release the card for an in-session module swap.** Also seen on 2026-12-03: `pkill -x Xwayland` freed the card for well under a second — KWin respawned Xwayland within ~200 ms and it re-opened `/dev/dri/card2` before an `rmmod` could run, even from a single privileged `sudo bash -c 'pkill …; rmmod …'`. Plan module changes for the moment after a boot (load the wanted module before the first session); swapping later needs a logout/reboot.

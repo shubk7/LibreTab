@@ -178,3 +178,31 @@ full-screen 60 fps content, this conversion: capture 62-65 fps, stream
 57-60 fps (`FrameCadence` skips ~5 fps of surplus capture; KWin misses the
 occasional vblank under load), 0 dropped packets, encode p50 5.1 ms,
 glass-to-glass dominated by the same 33-83 ms envelope as before.
+
+## Follow-up (2026-12-03, evening): same-day stock vs patched A/B
+
+Both modules built from the same v1.15.1 source (`just evdi-stock` /
+`just evdi-patch`), same boot day, same protocol: real `libretabd` session,
+Tab S6 Lite, full-screen 60 fps `testsrc2` mirrored onto the 2000x1200@60
+output, rates read from `libretab status` over 10-12 s windows.
+
+| Metric | stock | patched |
+|---|---|---|
+| capture | 39-41 fps | 62-65 fps |
+| encoded (the stream) | 39-41 fps | 57-60 fps |
+| cadence skips | ~0 (capture never reaches 60) | ~5/s |
+| encode p50 | ~14.4 ms | ~5.1 ms |
+| capture p50 | ~5.1 ms | ~2.5 ms |
+
+The patched module wins twice: it removes the copy from KWin's commit path
+(39→62-65 fps) *and* removes the copy's memory traffic from the system, so
+the NVENC upload stops contending and encode p50 falls from ~14 ms to ~5 ms.
+On stock the `FrameCadence` gate correctly stays idle — capture never
+reaches the stream rate, so there is nothing to throttle.
+
+Operational lesson from the swap: once a session has run, **the module
+cannot be swapped without a logout/reboot**. The daemon releases the card on
+disconnect, but Xwayland keeps it open; killing Xwayland does not help
+because KWin respawns it within ~200 ms and it re-grabs the card before an
+`rmmod` can run (tried twice, including inside a single privileged shell).
+Load the module you want right after boot, before the first session.
