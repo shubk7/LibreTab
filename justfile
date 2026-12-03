@@ -44,6 +44,9 @@ lint:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo deny check
+    # Shell scripts are linted when shellcheck is installed; CI and dev
+    # machines without it still pass.
+    @if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/; fi
     # Kotlin lint runs in `just android-test` (it needs the Android SDK/NDK).
 
 # Unit and integration tests

@@ -51,6 +51,10 @@ check virt-install  optional "sudo pacman -S virt-install"
 check qemu-img      optional "sudo pacman -S qemu-desktop"
 check swtpm         optional "sudo pacman -S swtpm"
 
+echo "evdi module build (just evdi-stock / just evdi-patch; see docs/DEVELOPMENT.md):"
+check clang         optional "sudo pacman -S clang (CachyOS kernels are clang-built; GCC cannot parse their -mllvm flags)"
+check make          optional "sudo pacman -S make"
+
 echo
 if command -v gh >/dev/null 2>&1; then
   if gh auth status >/dev/null 2>&1; then echo "gh: authenticated"; else echo "gh: NOT authenticated -> run: gh auth login"; fi

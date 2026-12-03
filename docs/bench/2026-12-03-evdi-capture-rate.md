@@ -123,15 +123,22 @@ user-visible.
 ## Reproduce
 
 ```sh
-# Build and load evdi once (see docs/DEVELOPMENT.md); then:
-LD_LIBRARY_PATH=/tmp/opencode/evdi/library \
-    cargo run --release -p libretab-display --example evdi_rate -- 15 2000x1200@60
+# Build and load the module variant to measure (see docs/DEVELOPMENT.md):
+just evdi-stock          # or: just evdi-patch
+sudo insmod target/evdi-stock/module/evdi.ko initial_device_count=1   # needs root
+export LD_LIBRARY_PATH=$PWD/target/evdi-stock/library
+
+# The cadence of the output itself:
+cargo run --release -p libretab-display --example evdi_rate -- 15 2000x1200@60
 ```
 
 While it runs, mirror the panel onto the new `DVI-I-1` output
 (`kscreen-doctor output.DVI-I-1.mode.2000x1200@60 output.DVI-I-1.mirror.eDP-1`)
 and play full-screen 60 fps content. `just evdi-rate` wraps the build; the
-module must already be loaded.
+module must already be loaded. The headline numbers in the tables above come
+from a real `libretabd` session against the tablet with `libretab status`
+rates (see the follow-up sections), because a session is what the stream
+actually sees.
 
 Two measurement traps learned on this bench:
 

@@ -143,14 +143,13 @@ stream that is already running.
 `EvdiBackend` loads `libevdi.so.1` with `dlopen`, so nothing needs to be installed at build time and CI stays green. To test against the real desktop:
 
 ```
-# Build evdi from source (clang-built CachyOS kernel; see spikes/s1-evdi/README.md).
-git clone --depth 1 https://github.com/DisplayLink/evdi /tmp/opencode/evdi
-cd /tmp/opencode/evdi
-make LLVM=1 CC=clang FLAGS_C="-Wall -Wextra -Wno-error=missing-field-initializers -Wno-unused-parameter" module library
-sudo insmod /tmp/opencode/evdi/module/evdi.ko initial_device_count=1
+# Build stock evdi v1.15.1 (clang-built CachyOS kernel; see spikes/s1-evdi/README.md).
+# `just evdi-patch` builds the pageflip-at-commit variant instead (ADR-0027).
+just evdi-stock
+sudo insmod target/evdi-stock/module/evdi.ko initial_device_count=1
 
 # Tell dlopen where the library is, then run the backend or the daemon.
-export LD_LIBRARY_PATH=/tmp/opencode/evdi/library
+export LD_LIBRARY_PATH=$PWD/target/evdi-stock/library
 just evdi-test
 cargo run -p libretab-display --example evdi_capture -- 10 /tmp/frame.ppm
 just evdi-rate 15 2000x1200@60        # release build; prints the commit cadence
