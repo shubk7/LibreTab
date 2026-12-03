@@ -13,6 +13,7 @@ name = "libretab-gui"
 path = "src/main.rs"
 
 [dependencies]
+ksni.workspace = true
 libretab-core.workspace = true
 slint.workspace = true
 

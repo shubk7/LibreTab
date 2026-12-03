@@ -37,7 +37,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 
 - [x] IPC API between daemon and clients (versioned postcard over a Unix socket; Windows named pipe in M3)
 - [~] Slint dashboard: devices, pairing (6-digit code with Accept/Reject) and live status (session, backends, pipeline counters, per-stage latency) are done in `libretab-gui`; settings need daemon-side configuration first
-- [ ] Tray (StatusNotifierItem)
+- [x] Tray (StatusNotifierItem): `ksni` with an in-memory icon, menu showing the daemon state and Open dashboard / Disconnect / Quit; `--tray` starts hidden and closing the window hides it, while desktops without a watcher fall back to a visible window
 - [x] `libretab doctor`: standalone, read-only checks (Wayland session and compositor, evdi module and node-add permission, libevdi, DRM nodes, data-directory permissions, daemon IPC, ADB), each failure naming the fix; non-zero exit on blocking problems
 - [~] Linux `.tar.gz` bundle (`just dist`): daemon, CLI, dashboard, systemd user unit, desktop entry and icon, install/uninstall scripts; smoke-tested and uploaded as a CI artifact. Still to come: the GitHub Actions release workflow and the Windows `.zip`
 

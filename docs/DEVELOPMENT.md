@@ -86,7 +86,9 @@ just cli doctor                          # check modules, permissions, ADB, stor
 Terminal 2 can instead run `just gui`: the dashboard shows the same daemon
 state, pairs a tablet from a list, and prints the six-digit code with
 Accept/Reject buttons. It refreshes once a second and works without a running
-daemon.
+daemon. It also puts a StatusNotifierItem in the tray (state, Open dashboard,
+Disconnect, Quit); `just gui -- --tray` starts hidden so it can be autostarted
+with the session, and closing the window then hides it until Quit.
 
 `doctor` works without the daemon and changes nothing: it reports the session
 type and compositor, the evdi module and whether this user can add nodes,

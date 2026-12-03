@@ -39,6 +39,9 @@ allow = [
     "BSD-2-Clause",
     "BSL-1.0",
     "Zlib",
+    # ksni (the StatusNotifierItem tray). Unlicense is a public-domain
+    # dedication, GPLv3-compatible.
+    "Unlicense",
 ]
 
 [bans]

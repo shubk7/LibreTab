@@ -47,6 +47,9 @@ slint = { version = "1.19", default-features = false, features = [
     "accessibility",
 ] }
 slint-build = "1.19"
+# StatusNotifierItem tray. The blocking API with async-io matches the zbus
+# runtime already pulled in by Slint's accessibility support (no tokio runtime).
+ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
 
 # Testing.
 hex = "0.4"

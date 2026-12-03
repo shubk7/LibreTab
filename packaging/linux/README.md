@@ -64,7 +64,10 @@ libretab status               # session, pipeline counters, latency
 
 The dashboard refreshes once a second and works with or without a running
 daemon; use it for devices, pairing (it shows the six-digit code) and live
-pipeline timings.
+pipeline timings. It also adds a tray icon with the daemon state, Open
+dashboard, Disconnect and Quit. Run it with `--tray` to start hidden, for
+example from your desktop's autostart list; closing the window then hides it
+and Quit in the tray exits.
 
 `libretab doctor` works without the daemon. Logs go to stderr; set `RUST_LOG`
 for more detail (never contains keys or pairing codes).

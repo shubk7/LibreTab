@@ -9,10 +9,12 @@
 compile_error!("libretab-gui currently targets Linux; the Windows dashboard comes with M3");
 
 mod model;
+mod tray;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,15 +45,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel();
     wire_callbacks(&ui, &tx);
 
+    let tray_status = Arc::new(Mutex::new(tray::Status::default()));
+    let tray = tray::spawn(tx.clone(), Arc::clone(&tray_status));
+    // `--tray` starts hidden so the dashboard can be autostarted with the
+    // session. Without a tray icon there would be no way to open it, so fall
+    // back to showing the window.
+    let start_hidden = args.tray && tray.is_some();
+    if start_hidden {
+        // Closing the dashboard then hides it; only Quit in the tray exits.
+        ui.window()
+            .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    }
+
     let worker = {
         let socket = args.socket.clone();
         let ui = ui.as_weak();
         thread::Builder::new()
             .name("libretab-ipc".to_owned())
-            .spawn(move || run_worker(socket, rx, ui))?
+            .spawn(move || run_worker(socket, rx, ui, tray, tray_status))?
     };
 
-    ui.run()?;
+    if start_hidden {
+        slint::run_event_loop()?;
+    } else {
+        ui.run()?;
+    }
 
     // The window closed or Quit was pressed: stop the worker so it does not
     // keep polling after the process is about to exit.
@@ -61,8 +79,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
+    parse_args_from(std::env::args_os().skip(1))
+}
+
+fn parse_args_from(mut args: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
     let mut socket = default_socket_path();
-    let mut args = std::env::args_os().skip(1);
+    let mut tray = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => {
@@ -78,23 +100,27 @@ fn parse_args() -> Result<Option<Args>, String> {
                     .map_err(|_| "arguments must be valid UTF-8".to_owned())?;
                 socket = PathBuf::from(value);
             }
+            Some("--tray") => tray = true,
             Some(flag) => return Err(format!("unknown argument {flag:?}; see --help")),
             None => return Err("arguments must be valid UTF-8".to_owned()),
         }
     }
-    Ok(Some(Args { socket }))
+    Ok(Some(Args { socket, tray }))
 }
 
 struct Args {
     socket: PathBuf,
+    /// Start with the window hidden, controlled from the tray icon.
+    tray: bool,
 }
 
 fn print_usage() {
     println!(
         "libretab-gui - LibreTab dashboard\n\n\
-         Usage: libretab-gui [--socket <PATH>]\n\n\
+         Usage: libretab-gui [--socket <PATH>] [--tray]\n\n\
          Options:\n  \
-         --socket <PATH>  daemon IPC socket (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n\n\
+         --socket <PATH>  daemon IPC socket (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n  \
+         --tray           start hidden in the system tray (open it from there)\n\n\
          The dashboard polls the daemon once a second; start `libretabd` first."
     );
 }
@@ -137,8 +163,10 @@ fn wire_callbacks(ui: &AppWindow, tx: &Sender<Command>) {
     });
 }
 
-enum Command {
+pub(crate) enum Command {
     Refresh,
+    /// Show (or raise) the dashboard window; sent by the tray.
+    Show,
     Pair(String),
     Connect(String),
     Unpair(String),
@@ -176,7 +204,13 @@ struct Snapshot {
     message: Option<Message>,
 }
 
-fn run_worker(socket: PathBuf, rx: Receiver<Command>, ui: slint::Weak<AppWindow>) {
+fn run_worker(
+    socket: PathBuf,
+    rx: Receiver<Command>,
+    ui: slint::Weak<AppWindow>,
+    tray: Option<ksni::blocking::Handle<tray::Tray>>,
+    tray_status: Arc<Mutex<tray::Status>>,
+) {
     let mut challenge: Option<PairChallenge> = None;
     let mut message: Option<Message> = None;
     let mut next_poll = Instant::now();
@@ -185,7 +219,26 @@ fn run_worker(socket: PathBuf, rx: Receiver<Command>, ui: slint::Weak<AppWindow>
         let timeout = next_poll.saturating_duration_since(Instant::now());
         let mut refresh_now = false;
         match rx.recv_timeout(timeout) {
-            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => {
+                // The tray can quit the dashboard while the window is hidden.
+                let ui = ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.hide().ok();
+                    }
+                    slint::quit_event_loop().ok();
+                });
+                break;
+            }
+            Ok(Command::Show) => {
+                let ui = ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.show().ok();
+                    }
+                });
+                refresh_now = true;
+            }
             Ok(Command::Refresh) => refresh_now = true,
             Ok(command) => {
                 message = handle(&socket, command, &mut challenge);
@@ -200,6 +253,7 @@ fn run_worker(socket: PathBuf, rx: Receiver<Command>, ui: slint::Weak<AppWindow>
         next_poll = Instant::now() + REFRESH_INTERVAL;
 
         let snapshot = snapshot(&socket, &mut challenge, message.clone());
+        update_tray(&snapshot, &tray_status, tray.as_ref());
         let ui = ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui.upgrade() {
@@ -216,7 +270,7 @@ fn handle(
     challenge: &mut Option<PairChallenge>,
 ) -> Option<Message> {
     match command {
-        Command::Refresh | Command::Quit => None,
+        Command::Refresh | Command::Quit | Command::Show => None,
         Command::Pair(serial) => match call(
             socket,
             IpcRequest::Pair {
@@ -329,6 +383,31 @@ fn offline(
     }
 }
 
+/// Push the daemon state into the shared tray status and repaint the menu.
+fn update_tray(
+    snapshot: &Snapshot,
+    status: &Arc<Mutex<tray::Status>>,
+    tray: Option<&ksni::blocking::Handle<tray::Tray>>,
+) {
+    let text = match &snapshot.status {
+        Some(status) => model::tray_text(status),
+        None => "libretabd is not running".to_owned(),
+    };
+    let streaming = snapshot
+        .status
+        .as_ref()
+        .is_some_and(|status| status.active.is_some());
+    if let Ok(mut status) = status.lock() {
+        status.text = text;
+        status.streaming = streaming;
+    }
+    if let Some(tray) = tray {
+        // The closure mutates nothing: the shared state above is what the menu
+        // reads. Calling update is what makes KDE re-read `menu()`.
+        let _ = tray.update(|_| {});
+    }
+}
+
 fn response_message(response: IpcResponse) -> Message {
     match response {
         IpcResponse::Error { message } => Message::error(message),
@@ -423,6 +502,27 @@ fn apply(ui: &AppWindow, snapshot: &Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tray_mode_is_opt_in() {
+        let args = parse_args_from(std::iter::empty())
+            .expect("parse")
+            .expect("args");
+        assert!(!args.tray);
+        assert_eq!(args.socket, default_socket_path());
+
+        let args = parse_args_from(
+            ["--tray", "--socket", "/tmp/x.sock"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .expect("parse")
+        .expect("args");
+        assert!(args.tray);
+        assert_eq!(args.socket, PathBuf::from("/tmp/x.sock"));
+
+        assert!(parse_args_from(["--bogus"].into_iter().map(OsString::from)).is_err());
+    }
+
     #[test]
     fn losing_the_daemon_drops_the_pairing_code() {
         let mut challenge = Some(PairChallenge {

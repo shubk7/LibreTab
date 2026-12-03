@@ -45,6 +45,18 @@ pub fn state_text(status: &DaemonStatus) -> String {
     }
 }
 
+/// Short state line for the tray menu.
+pub fn tray_text(status: &DaemonStatus) -> String {
+    match status.state {
+        ConnectionState::Idle => "idle".to_owned(),
+        ConnectionState::Pairing => "pairing, waiting for confirmation".to_owned(),
+        ConnectionState::Connected => match &status.active {
+            Some(active) => format!("streaming to {}", active.peer_name),
+            None => "streaming".to_owned(),
+        },
+    }
+}
+
 /// Rows for the "Tablets over ADB" panel.
 pub fn device_rows(devices: &[VisibleDevice]) -> Vec<DeviceRow> {
     devices

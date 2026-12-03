@@ -25,7 +25,7 @@ Per-OS implementation notes. Items marked **(verify)** need a spike before being
 - Audio: PipeWire virtual source (tablet mic) and virtual sink (tablet speakers) with proper names/icons so they look like normal devices.
 
 ### Tray and UI
-- Slint for the dashboard. Tray via StatusNotifierItem (`ksni` or similar). KDE supports this natively. Stock GNOME does not show tray icons without an extension, so the dashboard must remain fully usable without a tray.
+- Slint for the dashboard. Tray via StatusNotifierItem (`ksni`), with an in-memory icon so it works before installation. KDE shows it natively; stock GNOME does not show tray icons without an extension, so the dashboard remains fully usable without a tray (if the watcher is missing, `--tray` falls back to a visible window).
 
 ### Packaging and shipping
 - **Now: a `.tar.gz` bundle** produced by `just dist` (`scripts/dist.sh`), built and smoke-tested by CI. Contents today: `libretabd`, `libretab`, `libretab-gui` (the Slint dashboard), a systemd user unit that runs `libretabd --display evdi`, a desktop entry and icon the installer points at the chosen prefix, `install.sh`/`uninstall.sh` that copy files under a prefix (default `~/.local`, or `/usr/local` with sudo) without touching the trust store, a short README and the LICENSE. The udev rules join with the input milestone (M4); the GitHub Actions release workflow and the Windows `.zip` are still to come.
