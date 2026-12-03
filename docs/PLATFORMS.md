@@ -28,7 +28,7 @@ Per-OS implementation notes. Items marked **(verify)** need a spike before being
 - Slint for the dashboard. Tray via StatusNotifierItem (`ksni` or similar). KDE supports this natively. Stock GNOME does not show tray icons without an extension, so the dashboard must remain fully usable without a tray.
 
 ### Packaging and shipping
-- **Now: a `.tar.gz` bundle** produced by `just dist` and attached to GitHub releases. Contents: `libretabd`, `libretab`, `libretab-gui`, udev rules, a desktop entry, an autostart/systemd user unit, an `install.sh`/`uninstall.sh` that copy files under a prefix (default `~/.local`, or `/usr/local` with sudo), and a short README.
+- **Now: a `.tar.gz` bundle** produced by `just dist` (`scripts/dist.sh`), built and smoke-tested by CI. Contents today: `libretabd`, `libretab`, a systemd user unit that runs `libretabd --display evdi`, `install.sh`/`uninstall.sh` that copy files under a prefix (default `~/.local`, or `/usr/local` with sudo) without touching the trust store, a short README and the LICENSE. `libretab-gui`, the desktop entry and the udev rules join once the dashboard (M2) and input (M4) exist; the GitHub Actions release workflow and the Windows `.zip` are still to come.
 - The bundle does **not** include evdi or v4l2loopback. Users install those from their distribution (DKMS). `libretab doctor` checks modules, permissions, compositor and GPU and says exactly what is missing.
 - **Later:** AUR package (first, since the dev machine is CachyOS), then `.deb` and `.rpm`.
 - Kernel modules and udev rules rule out Flatpak.

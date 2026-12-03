@@ -1,0 +1,18 @@
+[Unit]
+Description=LibreTab host daemon
+Documentation=https://github.com/shubk7/LibreTab
+# The daemon needs a graphical session: it owns a virtual output the
+# compositor paints.
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# install.sh rewrites this line when the bundle is installed with a prefix
+# other than the default ~/.local.
+ExecStart=%h/.local/bin/libretabd --display evdi
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

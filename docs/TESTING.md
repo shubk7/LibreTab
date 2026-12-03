@@ -140,6 +140,7 @@ On every push to `main` and every PR (GitHub Actions; check results with `gh run
 - `cargo fmt --check`, `cargo clippy -D warnings`, `cargo nextest`, `cargo deny check`, `cargo audit`
 - ktlint, detekt, Android unit tests, Android lint
 - Tier 1 simulated tablet suite
+- Build the Linux bundle (`scripts/dist.sh`), extract it, and run `bin/libretab --help` plus `install.sh --help` from inside it
 - Build the Windows driver in CI (build only; installing it needs a VM)
 - Fuzz targets built (and run briefly) for the framing parser
 

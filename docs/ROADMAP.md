@@ -39,7 +39,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [ ] Slint dashboard: devices, pairing, status, settings
 - [ ] Tray (StatusNotifierItem)
 - [x] `libretab doctor`: standalone, read-only checks (Wayland session and compositor, evdi module and node-add permission, libevdi, DRM nodes, data-directory permissions, daemon IPC, ADB), each failure naming the fix; non-zero exit on blocking problems
-- [ ] Linux `.tar.gz` bundle (`just dist`) and a GitHub Actions release workflow
+- [~] Linux `.tar.gz` bundle (`just dist`): built, install/uninstall scripts and a systemd user unit included, smoke-tested and uploaded as a CI artifact. Still to come: the GitHub Actions release workflow, `libretab-gui` in the bundle, and the Windows `.zip`
 
 ## M3: Windows display parity
 

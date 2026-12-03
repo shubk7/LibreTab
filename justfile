@@ -82,7 +82,7 @@ fuzz-smoke:
     cargo +nightly fuzz run --target x86_64-unknown-linux-gnu messages -- -max_total_time=10
 
 # Everything CI runs. Run this before pushing.
-ci: lint test test-encode sim android-test fuzz-smoke
+ci: lint test test-encode sim android-test fuzz-smoke dist
     # TODO: Windows driver build check
 
 # Real-hardware benchmarks (see docs/TESTING.md, tier 3)
@@ -91,11 +91,9 @@ bench:
 
 # --- packaging (see docs/PLATFORMS.md, "Packaging") ----------------------------------
 
-# Build release bundle(s) into dist/ (Linux: .tar.gz, Windows: .zip)
+# Build the Linux release bundle into dist/ (Windows .zip still to come)
 dist:
-    @echo "TODO: implement scripts/dist.sh (Linux .tar.gz) and scripts/windows/dist.ps1 (Windows .zip)."
-    @echo "See docs/PLATFORMS.md, Packaging."
-    @exit 1
+    @bash scripts/dist.sh
 
 # --- VM harness (see docs/TESTING.md, tier 2 and the VM setup runbook) -----------------
 # Contract: clean state every run, ONE JSON object on stdout, logs under target/vm-logs/.

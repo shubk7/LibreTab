@@ -50,7 +50,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just fuzz-smoke` | Short fuzz run of every target; part of `just ci` |
 | `just ci` | Everything CI runs. Run before every push |
 | `just bench` | Real-hardware benchmarks (stub for now) |
-| `just dist` | Build release bundles: Linux `.tar.gz`, Windows `.zip` (stub for now) |
+| `just dist` | Build the Linux release bundle into `dist/` (Windows `.zip` still to come) |
 | `just vm-list` / `vm-test <vm> <suite>` / `vm-reset <vm>` / `vm-shell <vm> <cmd>` | VM harness (stubs until VMs are set up) |
 
 Keep this table in sync with the `justfile`. Scripts live under `scripts/`.
@@ -215,7 +215,8 @@ Whoever hits a missing or wrong step adds or fixes the recipe/script in the same
 
 ## Releases
 
-- Linux: `.tar.gz` bundle. Windows: `.zip` bundle. Both built by `just dist` and by a GitHub Actions release workflow, attached to GitHub releases.
+- Linux: `.tar.gz` bundle, built by `just dist` (`scripts/dist.sh`) and attached to every CI run. It contains the daemon, the CLI, a systemd user unit and `install.sh`/`uninstall.sh`; the dashboard, desktop entry and udev rules join with their milestones.
+- Windows: `.zip` bundle and the GitHub Actions release workflow are still to come.
 - Later: AUR, `.deb`, `.rpm`, and a Windows installer (see ROADMAP.md).
 - Creating a tag or release is a maintainer decision.
 - Release 1.0 happens when milestone M6 is complete.
