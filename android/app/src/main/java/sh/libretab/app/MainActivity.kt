@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Bundle
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -72,14 +73,20 @@ fun MainScreen(link: LinkController) {
     val context = LocalContext.current
 
     // Hide the system bars while streaming; swipe still reveals them briefly.
+    // While streaming, also keep the screen on: the mirror displays passive
+    // desktop content, so Android's inactivity timeout would otherwise turn
+    // the panel off mid-session (B-015). The flag is window-scoped and needs
+    // no permission; clearing it lets the screen sleep normally again.
     LaunchedEffect(state.streaming) {
         val window = (context as? Activity)?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, view)
         if (state.streaming) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }

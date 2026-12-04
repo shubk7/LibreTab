@@ -33,6 +33,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-012 | wontfix | display | Linux, KWin 6.8.3 | A mirrored evdi output stops receiving commits when the laptop's mode differs from it in both width and height, freezing the stream until the mode changes again (KWin bug) | n/a |
 | B-013 | fixed | gui | Linux (KDE) | The dashboard hardcoded light card colours, so with a dark Plasma scheme its labels, SpinBox values and buttons were white on white and invisible | this commit |
 | B-014 | fixed | encoding | Linux | The BGRA→YUV conversion took ~7.4 ms per frame under compositor load, pushing capture+encode to ~15 ms against a 16.7 ms frame budget | this commit |
+| B-015 | fixed | android | Android | The tablet's screen switched off mid-stream because the inactivity timeout saw no user interaction | this commit |
 
 ## Entries
 
@@ -176,6 +177,21 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Fix: `262032b`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
 - Regression test: manual, checked with `adb screencap` that the pairing code is visible and matches the CLI. Reason no automated test: the app has no Compose UI test harness (Robolectric or instrumentation) yet, and this defect is about rendered colours, so a plain JVM test cannot see it. Adding that harness is worthwhile before the UI grows.
 - Notes: the manifest theme and the Compose theme must agree; the `Surface` keeps rendering correct regardless of the platform window colour.
+
+### B-015: The tablet's screen turned off during a stream
+
+- Status: fixed
+- Area: android
+- Platform: Android
+- Found: 2026-12-04, by the maintainer while testing long-running streams
+- Steps to reproduce: connect the tablet and mirror the desktop; leave the desktop idle for the screen-timeout period.
+- Expected: the mirror keeps displaying for as long as the session runs.
+- Actual: after the inactivity timeout the tablet dozed and switched the panel off, ending the usable session.
+- Evidence: nothing in the app held the screen on; `MainActivity.kt` only hid the system bars when streaming started.
+- Root cause: Android turns the screen off after `screen_off_timeout` unless a visible window holds `FLAG_KEEP_SCREEN_ON`; a passive mirror provides no user input, so the timeout fired.
+- Fix: this commit. The streaming state now adds `FLAG_KEEP_SCREEN_ON` to the activity window and clears it when the session ends, in the same `LaunchedEffect` that manages the system bars. No permission needed; the flag is window-scoped and released automatically.
+- Regression test: none automated — the behavior needs a physical device and a live session. Verified on the Tab S6 Lite over adb: with `screen_off_timeout` set to 15 s, `mWakefulness` stayed `Awake` and the stream kept rendering 25 s into the session (`mUserActivityTimeoutOverrideFromWindowManager=-1`), and after disconnect the tablet dozed again past the same timeout.
+- Notes: users who want the old behavior can still switch the screen off with the power button; the flag only suppresses the inactivity timeout.
 
 ### B-014: Encoder conversion dominated the frame budget under load
 
