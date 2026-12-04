@@ -34,6 +34,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-013 | fixed | gui | Linux (KDE) | The dashboard hardcoded light card colours, so with a dark Plasma scheme its labels, SpinBox values and buttons were white on white and invisible | this commit |
 | B-014 | fixed | encoding | Linux | The BGRA→YUV conversion took ~7.4 ms per frame under compositor load, pushing capture+encode to ~15 ms against a 16.7 ms frame budget | this commit |
 | B-015 | fixed | android | Android | The tablet's screen switched off mid-stream because the inactivity timeout saw no user interaction | this commit |
+| B-016 | fixed | display | Linux | With the evdi module unloaded, connecting a tablet killed the daemon with SIGSEGV inside `libevdi` instead of reporting a missing module | this commit |
 
 ## Entries
 
@@ -177,6 +178,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Fix: `262032b`; `LibreTabTheme` (dark colour scheme plus an opaque `Surface` background) in `Theme.kt`, `systemBarsPadding()` on the header, and a failed IK reconnect now reads "Host not trusted / Tap Pair new host, then pair again from the computer" instead of the raw Noise error.
 - Regression test: manual, checked with `adb screencap` that the pairing code is visible and matches the CLI. Reason no automated test: the app has no Compose UI test harness (Robolectric or instrumentation) yet, and this defect is about rendered colours, so a plain JVM test cannot see it. Adding that harness is worthwhile before the UI grows.
 - Notes: the manifest theme and the Compose theme must agree; the `Surface` keeps rendering correct regardless of the platform window colour.
+
+### B-016: A missing evdi module crashed the daemon instead of reporting it
+
+- Status: fixed
+- Area: display
+- Platform: Linux
+- Found: 2026-12-04, while testing idle-frame duplication after a kernel update left the module unloaded.
+- Steps to reproduce: start `libretabd --display evdi` without `evdi.ko` loaded, then connect a tablet.
+- Expected: the session fails with the same clear "module is not loaded" message that `libretab doctor` gives.
+- Actual: the daemon died with SIGSEGV inside `evdi_open_attached_to`; `libretab connect` then reported "IPC connection closed".
+- Evidence: `coredumpctl info` stack: `evdi_open_attached_to` → `EvdiBackend::create_output`; `/sys/module/evdi` was absent.
+- Root cause: libevdi 1.15.1's `evdi_open_attached_to` assumes the kernel module's device list exists. `evdi_check_device` returns no available node when the module is missing, then our fallback calls `evdi_open_attached_to(NULL)`, which dereferences the null list. The library does not turn a missing module into an error.
+- Fix: this commit. `Lib::open` checks `/sys/module/evdi` before calling into libevdi and returns a `DisplayError` naming the `modprobe`/`insmod` command.
+- Regression test: none automated — the failure needs a host without the module loaded, which CI cannot assume either way. The guard is a single existence check before the FFI call; the existing evdi integration tests still run against a loaded module.
 
 ### B-015: The tablet's screen turned off during a stream
 

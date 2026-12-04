@@ -254,6 +254,20 @@ impl Lib {
     /// Returns [`DisplayError::Backend`] when the library is missing or a
     /// symbol is unresolved.
     fn open() -> Result<Self, DisplayError> {
+        // libevdi 1.15.1 assumes the kernel module is loaded: without it,
+        // `evdi_open_attached_to` dereferences a null device list and the
+        // whole daemon dies with SIGSEGV instead of returning an error
+        // (B-016). Check the module before touching the library so a missing
+        // module is a clear, recoverable failure.
+        if !std::path::Path::new("/sys/module/evdi").exists() {
+            return Err(DisplayError::Backend(
+                "the evdi kernel module is not loaded; run 'sudo modprobe evdi' \
+                 (or insmod the built module with initial_device_count=1) and \
+                 try again"
+                    .to_owned(),
+            ));
+        }
+
         // SAFETY: loading a library by its stable soname; NULL is a valid
         // (absent) result and `dlerror` reports why.
         let handle = unsafe { ffi::dlopen(c"libevdi.so.1".as_ptr(), ffi::RTLD_NOW_LOCAL) };
@@ -958,16 +972,18 @@ mod tests {
     }
 
     #[test]
-    fn loading_without_libevdi_reports_install_hints() {
-        // On machines with libevdi installed this succeeds; on CI it fails,
-        // and the error must tell the user what to install.
+    fn loading_without_dependencies_reports_install_hints() {
+        // On machines with libevdi and the module installed this succeeds; on
+        // CI one or both are missing, and the error must tell the user what to
+        // install. The module is checked before the library (B-016), so either
+        // message is valid depending on which piece is absent.
         match EvdiBackend::new() {
             Ok(_) => {}
             Err(err) => {
                 let message = err.to_string();
                 assert!(
-                    message.contains("libevdi.so.1"),
-                    "error should name the library: {message}"
+                    message.contains("libevdi.so.1") || message.contains("kernel module"),
+                    "error should name the missing piece: {message}"
                 );
                 assert!(
                     message.contains("modprobe"),
