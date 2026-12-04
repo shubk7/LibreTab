@@ -47,6 +47,9 @@ pub struct FfmpegEncoder {
     y_plane: Vec<u8>,
     cb_plane: Vec<u8>,
     cr_plane: Vec<u8>,
+    /// True once `converted` holds a real picture. [`Encoder::encode_last`]
+    /// repeats that picture, so it must reject calls before the first frame.
+    has_frame: bool,
     flushed: bool,
 }
 
@@ -137,6 +140,7 @@ impl FfmpegEncoder {
             y_plane,
             cb_plane,
             cr_plane,
+            has_frame: false,
             flushed: false,
         })
     }
@@ -192,6 +196,29 @@ impl FfmpegEncoder {
         self.converted.data_mut(2).copy_from_slice(&self.cr_plane);
     }
 
+    /// Stamp the retained YUV frame and hand it to FFmpeg.
+    ///
+    /// The AVFrame is reused, so both the timestamp and the picture type are
+    /// reset every call: a stale `I` would force an IDR on a frame that did
+    /// not ask for one.
+    fn send_converted(
+        &mut self,
+        pts_us: u64,
+        force_keyframe: bool,
+        out: &mut Vec<EncodedPacket>,
+    ) -> Result<(), EncodeError> {
+        let pts = self.timestamp(pts_us);
+        self.converted.set_pts(Some(pts));
+        self.converted.set_kind(if force_keyframe {
+            picture::Type::I
+        } else {
+            picture::Type::None
+        });
+        self.encoder.send_frame(&self.converted)?;
+        self.has_frame = true;
+        self.drain(out)
+    }
+
     /// Convert microseconds to the encoder's own time base.
     fn timestamp(&self, pts_us: u64) -> i64 {
         let numerator = i64::from(self.time_base.numerator()).max(1);
@@ -222,18 +249,22 @@ impl Encoder for FfmpegEncoder {
         frame.validate(self.config.width, self.config.height, PixelFormat::Bgra8)?;
 
         self.convert(frame);
-        let pts = self.timestamp(frame.pts_us);
-        self.converted.set_pts(Some(pts));
-        // The AVFrame is reused, so reset the picture type every frame: a stale
-        // `I` would force an IDR on a frame that did not ask for one.
-        self.converted.set_kind(if frame.force_keyframe {
-            picture::Type::I
-        } else {
-            picture::Type::None
-        });
+        self.send_converted(frame.pts_us, frame.force_keyframe, out)
+    }
 
-        self.encoder.send_frame(&self.converted)?;
-        self.drain(out)
+    fn encode_last(
+        &mut self,
+        pts_us: u64,
+        force_keyframe: bool,
+        out: &mut Vec<EncodedPacket>,
+    ) -> Result<(), EncodeError> {
+        if self.flushed {
+            return Err(EncodeError::Flushed);
+        }
+        if !self.has_frame {
+            return Err(EncodeError::NoFrame);
+        }
+        self.send_converted(pts_us, force_keyframe, out)
     }
 
     fn flush(&mut self, out: &mut Vec<EncodedPacket>) -> Result<(), EncodeError> {
@@ -381,6 +412,40 @@ mod tests {
             .find(|packet| packet.keyframe && packet.pts_us == 6 * PTS_STEP_US)
             .expect("forced keyframe at frame 6");
         assert!(contains_nal(&key.data, 7), "IDR must include SPS");
+    }
+
+    #[test]
+    fn encode_last_repeats_the_retained_picture_at_a_new_timestamp() {
+        let mut encoder =
+            FfmpegEncoder::open_with(config(), Backend::Software).expect("libx264 opens");
+        let data = pixels(70);
+        let mut packets = Vec::new();
+
+        let error = encoder
+            .encode_last(PTS_STEP_US, false, &mut packets)
+            .expect_err("nothing to repeat before the first frame");
+        assert!(matches!(error, EncodeError::NoFrame));
+
+        encoder
+            .encode(&frame(&data, 0, true), &mut packets)
+            .expect("first frame");
+        packets.clear();
+
+        encoder
+            .encode_last(2 * PTS_STEP_US, false, &mut packets)
+            .expect("repeat");
+        let repeat = packets.first().expect("repeat packet");
+        assert_eq!(repeat.pts_us, 2 * PTS_STEP_US);
+        assert!(!repeat.keyframe, "a plain repeat must not force an IDR");
+
+        packets.clear();
+        encoder
+            .encode_last(3 * PTS_STEP_US, true, &mut packets)
+            .expect("repeat with keyframe");
+        let forced = packets.first().expect("forced packet");
+        assert_eq!(forced.pts_us, 3 * PTS_STEP_US);
+        assert!(forced.keyframe, "a requested IDR must be honoured");
+        assert!(contains_nal(&forced.data, 7), "IDR must include SPS");
     }
 
     #[test]

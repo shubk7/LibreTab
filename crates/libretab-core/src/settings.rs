@@ -51,6 +51,10 @@ pub struct Settings {
     pub bitrate_mbps: u32,
     /// Seconds between periodic IDR (key) frames.
     pub keyframe_seconds: u32,
+    /// Repeat the last frame at the stream rate while the screen is static
+    /// (ADR-0028). This makes the tablet receive a continuous signal like a
+    /// real monitor, at the cost of keeping the encoder and decoder busy.
+    pub duplicate_idle_frames: bool,
 }
 
 impl Default for Settings {
@@ -61,12 +65,13 @@ impl Default for Settings {
             // readable and typo-resistant when edited by hand.
             bitrate_mbps: DEFAULT_BITRATE_BPS / 1_000_000,
             keyframe_seconds: DEFAULT_KEYFRAME_SECONDS,
+            duplicate_idle_frames: true,
         }
     }
 }
 
 impl Settings {
-    /// Check that both values are inside the accepted ranges.
+    /// Check that the numeric values are inside the accepted ranges.
     ///
     /// # Errors
     /// Returns [`SettingsError::Bitrate`] or [`SettingsError::Keyframe`] for an
@@ -223,12 +228,14 @@ mod tests {
         let settings = Settings {
             bitrate_mbps: 25,
             keyframe_seconds: 3,
+            duplicate_idle_frames: false,
         };
         settings.save(&dir).expect("save");
 
         let text = fs::read_to_string(dir.join(SETTINGS_FILE)).expect("read");
         assert!(text.contains("bitrate_mbps = 25"), "{text}");
         assert!(text.contains("keyframe_seconds = 3"), "{text}");
+        assert!(text.contains("duplicate_idle_frames = false"), "{text}");
         assert_eq!(Settings::load(&dir).expect("load"), settings);
         assert!(
             !dir.join(format!("{SETTINGS_FILE}.tmp")).exists(),
@@ -279,6 +286,7 @@ mod tests {
         let invalid = Settings {
             bitrate_mbps: 500,
             keyframe_seconds: 2,
+            ..Settings::default()
         };
         let fresh = temp_dir("range-save");
         assert!(invalid.save(&fresh).is_err());
@@ -293,6 +301,7 @@ mod tests {
         let settings = Settings {
             bitrate_mbps: 12,
             keyframe_seconds: 2,
+            ..Settings::default()
         };
         assert_eq!(settings.bitrate_bps(), 12_000_000);
     }

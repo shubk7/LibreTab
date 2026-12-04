@@ -24,8 +24,10 @@ use crate::settings::Settings;
 ///
 /// History: 1 = initial schema, 2 = `PipelineSnapshot` gained `latency`,
 /// 3 = `DaemonStatus` gained `settings` and `SetSettings` was added,
-/// 4 = `PipelineSnapshot` gained `frames_skipped_cadence`.
-pub const IPC_VERSION: u16 = 4;
+/// 4 = `PipelineSnapshot` gained `frames_skipped_cadence`,
+/// 5 = `PipelineSnapshot` gained `frames_duplicated` and `Settings` gained
+/// `duplicate_idle_frames`.
+pub const IPC_VERSION: u16 = 5;
 
 /// Maximum serialized size of a single IPC request or response (1 MiB).
 pub const MAX_IPC_MESSAGE: usize = 1024 * 1024;
@@ -158,7 +160,11 @@ pub enum IpcRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpcResponse {
     /// Reply to [`IpcRequest::Status`].
-    Status(DaemonStatus),
+    ///
+    /// Boxed because [`DaemonStatus`] is by far the largest variant and every
+    /// other reply would otherwise pay for its size on the stack. Postcard
+    /// encodes the box transparently, so the wire layout is unchanged.
+    Status(Box<DaemonStatus>),
     /// Reply to [`IpcRequest::ListDevices`].
     Devices(Vec<VisibleDevice>),
     /// Reply to [`IpcRequest::Pair`]; caller must show `code` and reply with `ConfirmPair`.
@@ -268,6 +274,9 @@ pub struct PipelineSnapshot {
     pub frames_captured: u64,
     /// Frames submitted to the encoder.
     pub frames_encoded: u64,
+    /// Frames repeated from the retained picture to keep the stream steady
+    /// while the screen is static (ADR-0028).
+    pub frames_duplicated: u64,
     /// Frames skipped because nothing changed.
     pub frames_skipped_unchanged: u64,
     /// Frames skipped because capture ran ahead of the stream refresh.
@@ -285,6 +294,7 @@ impl From<PipelineStats> for PipelineSnapshot {
         Self {
             frames_captured: s.frames_captured,
             frames_encoded: s.frames_encoded,
+            frames_duplicated: s.frames_duplicated,
             frames_skipped_unchanged: s.frames_skipped_unchanged,
             frames_skipped_cadence: s.frames_skipped_cadence,
             packets_dropped: s.packets_dropped,

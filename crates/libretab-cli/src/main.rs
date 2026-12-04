@@ -29,6 +29,8 @@ struct Args {
     bitrate_mbps: Option<u32>,
     /// `--keyframe-seconds` for the `settings` command.
     keyframe_seconds: Option<u32>,
+    /// `--duplicate-idle-frames` for the `settings` command.
+    duplicate_idle_frames: Option<bool>,
     command: String,
     positional: Vec<String>,
 }
@@ -39,6 +41,7 @@ impl Args {
         let mut serial = None;
         let mut bitrate_mbps = None;
         let mut keyframe_seconds = None;
+        let mut duplicate_idle_frames = None;
         let mut command = None;
         let mut positional = Vec::new();
         let mut args = std::env::args_os().skip(1);
@@ -61,6 +64,9 @@ impl Args {
                 Some("--keyframe-seconds") => {
                     keyframe_seconds = Some(number_value(&mut args, "--keyframe-seconds")?);
                 }
+                Some("--duplicate-idle-frames") => {
+                    duplicate_idle_frames = Some(bool_value(&mut args, "--duplicate-idle-frames")?);
+                }
                 Some(flag) if flag.starts_with('-') => {
                     return Err(format!("unknown option {flag:?}"));
                 }
@@ -80,6 +86,7 @@ impl Args {
             serial,
             bitrate_mbps,
             keyframe_seconds,
+            duplicate_idle_frames,
             command: command.unwrap_or_else(|| "status".to_owned()),
             positional,
         }))
@@ -92,10 +99,14 @@ fn run() -> Result<(), String> {
     };
 
     let socket = args.socket.as_path();
-    let changes_settings = args.bitrate_mbps.is_some() || args.keyframe_seconds.is_some();
+    let changes_settings = args.bitrate_mbps.is_some()
+        || args.keyframe_seconds.is_some()
+        || args.duplicate_idle_frames.is_some();
     if changes_settings && args.command != "settings" {
         return Err(
-            "--bitrate-mbps and --keyframe-seconds only apply to the `settings` command".to_owned(),
+            "--bitrate-mbps, --keyframe-seconds and --duplicate-idle-frames only apply to the \
+             `settings` command"
+                .to_owned(),
         );
     }
     match args.command.as_str() {
@@ -117,7 +128,12 @@ fn run() -> Result<(), String> {
                 .ok_or_else(|| "usage: libretab unpair <name|serial|fingerprint>".to_owned())?;
             print_response(call(socket, IpcRequest::Unpair { selector })?)
         }
-        "settings" => settings(socket, args.bitrate_mbps, args.keyframe_seconds),
+        "settings" => settings(
+            socket,
+            args.bitrate_mbps,
+            args.keyframe_seconds,
+            args.duplicate_idle_frames,
+        ),
         "shutdown" => print_response(call(socket, IpcRequest::Shutdown)?),
         "doctor" => doctor::run(socket),
         other => Err(format!(
@@ -131,13 +147,14 @@ fn settings(
     socket: &std::path::Path,
     bitrate_mbps: Option<u32>,
     keyframe_seconds: Option<u32>,
+    duplicate_idle_frames: Option<bool>,
 ) -> Result<(), String> {
     let current = match call(socket, IpcRequest::Status)? {
         IpcResponse::Status(status) => status.settings,
         other => return print_response(other),
     };
 
-    if bitrate_mbps.is_none() && keyframe_seconds.is_none() {
+    if bitrate_mbps.is_none() && keyframe_seconds.is_none() && duplicate_idle_frames.is_none() {
         println!("{}", settings_line(&current));
         return Ok(());
     }
@@ -147,14 +164,21 @@ fn settings(
     let next = Settings {
         bitrate_mbps: bitrate_mbps.unwrap_or(current.bitrate_mbps),
         keyframe_seconds: keyframe_seconds.unwrap_or(current.keyframe_seconds),
+        duplicate_idle_frames: duplicate_idle_frames.unwrap_or(current.duplicate_idle_frames),
     };
     print_response(call(socket, IpcRequest::SetSettings { settings: next })?)
 }
 
 fn settings_line(settings: &Settings) -> String {
     format!(
-        "Settings: {} Mbit/s, keyframe every {} s",
-        settings.bitrate_mbps, settings.keyframe_seconds
+        "Settings: {} Mbit/s, keyframe every {} s, duplicate idle frames {}",
+        settings.bitrate_mbps,
+        settings.keyframe_seconds,
+        if settings.duplicate_idle_frames {
+            "on"
+        } else {
+            "off"
+        }
     )
 }
 
@@ -253,9 +277,10 @@ fn print_status(status: &DaemonStatus) {
     }
     if let Some(stats) = status.stats {
         println!(
-            "Pipeline: {} captured, {} encoded, {} unchanged, {} cadence, {} dropped, last encode {} us",
+            "Pipeline: {} captured, {} encoded, {} repeated, {} unchanged, {} cadence, {} dropped, last encode {} us",
             stats.frames_captured,
             stats.frames_encoded,
+            stats.frames_duplicated,
             stats.frames_skipped_unchanged,
             stats.frames_skipped_cadence,
             stats.packets_dropped,
@@ -380,6 +405,13 @@ fn number_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result
         .ok_or_else(|| format!("{flag} needs a whole number"))
 }
 
+fn bool_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<bool, String> {
+    next_value(args, flag)?
+        .to_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| format!("{flag} needs `true` or `false`"))
+}
+
 fn print_usage() {
     println!(concat!(
         "libretab - LibreTab command-line client\n",
@@ -404,6 +436,8 @@ fn print_usage() {
         "  --bitrate-mbps <N>    target video bitrate for `settings` (1-100)\n",
         "  --keyframe-seconds <N>\n",
         "                        seconds between keyframes for `settings` (1-30)\n",
+        "  --duplicate-idle-frames <true|false>\n",
+        "                        repeat the last frame while the screen is static\n",
         "  -h, --help            show this help"
     ));
 }
@@ -417,6 +451,7 @@ mod tests {
         PipelineSnapshot {
             frames_captured: 1,
             frames_encoded: 1,
+            frames_duplicated: 0,
             frames_skipped_unchanged: 0,
             frames_skipped_cadence: 0,
             packets_dropped: 0,
@@ -426,14 +461,15 @@ mod tests {
     }
 
     #[test]
-    fn settings_line_shows_both_values() {
+    fn settings_line_shows_all_values() {
         let settings = Settings {
             bitrate_mbps: 20,
             keyframe_seconds: 2,
+            duplicate_idle_frames: true,
         };
         assert_eq!(
             settings_line(&settings),
-            "Settings: 20 Mbit/s, keyframe every 2 s"
+            "Settings: 20 Mbit/s, keyframe every 2 s, duplicate idle frames on"
         );
     }
 

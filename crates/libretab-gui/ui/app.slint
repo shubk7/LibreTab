@@ -5,7 +5,7 @@
 // The window itself holds no state beyond the values pushed by the worker
 // thread in main.rs, so a daemon restart cannot leave stale rows behind.
 
-import { Button, Palette, ScrollView, SpinBox } from "std-widgets.slint";
+import { Button, CheckBox, Palette, ScrollView, SpinBox } from "std-widgets.slint";
 
 export struct DeviceRow {
     serial: string,
@@ -112,6 +112,7 @@ export component AppWindow inherits Window {
     // stored values change, so an unsaved edit is not reset by the poll.
     in-out property <int> bitrate-mbps: 12;
     in-out property <int> keyframe-seconds: 2;
+    in-out property <bool> duplicate-idle-frames: true;
 
     // Pending numeric comparison.
     in property <bool> pairing: false;
@@ -126,7 +127,7 @@ export component AppWindow inherits Window {
     callback disconnect();
     callback unpair(selector: string);
     callback confirm-pair(accept: bool);
-    callback save-settings(bitrate-mbps: int, keyframe-seconds: int);
+    callback save-settings(bitrate-mbps: int, keyframe-seconds: int, duplicate-idle-frames: bool);
 
     VerticalLayout {
         padding: 16px;
@@ -260,6 +261,11 @@ export component AppWindow inherits Window {
                                 + "config.toml in the daemon data directory. Changes apply "
                                 + "when the next session starts.";
                         }
+                        CheckBox {
+                            text: "Repeat the last frame while the screen is static";
+                            checked: root.duplicate-idle-frames;
+                            toggled => { root.duplicate-idle-frames = self.checked; }
+                        }
                         HorizontalLayout {
                             spacing: 8px;
                             Body { text: "Bitrate"; vertical-alignment: center; }
@@ -282,7 +288,11 @@ export component AppWindow inherits Window {
                             Button {
                                 text: "Save";
                                 clicked => {
-                                    root.save-settings(root.bitrate-mbps, root.keyframe-seconds);
+                                    root.save-settings(
+                                        root.bitrate-mbps,
+                                        root.keyframe-seconds,
+                                        root.duplicate-idle-frames,
+                                    );
                                 }
                             }
                         }

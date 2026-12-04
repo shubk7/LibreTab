@@ -159,10 +159,11 @@ fn wire_callbacks(ui: &AppWindow, tx: &Sender<Command>) {
     });
     ui.on_save_settings({
         let send = send.clone();
-        move |bitrate_mbps, keyframe_seconds| {
+        move |bitrate_mbps, keyframe_seconds, duplicate_idle_frames| {
             send(Command::SaveSettings {
                 bitrate_mbps,
                 keyframe_seconds,
+                duplicate_idle_frames,
             });
         }
     });
@@ -185,6 +186,7 @@ pub(crate) enum Command {
     SaveSettings {
         bitrate_mbps: i32,
         keyframe_seconds: i32,
+        duplicate_idle_frames: bool,
     },
     Quit,
 }
@@ -334,6 +336,7 @@ fn handle(
         Command::SaveSettings {
             bitrate_mbps,
             keyframe_seconds,
+            duplicate_idle_frames,
         } => {
             let (Ok(bitrate_mbps), Ok(keyframe_seconds)) =
                 (u32::try_from(bitrate_mbps), u32::try_from(keyframe_seconds))
@@ -346,6 +349,7 @@ fn handle(
                     settings: Settings {
                         bitrate_mbps,
                         keyframe_seconds,
+                        duplicate_idle_frames,
                     },
                 },
             ) {
@@ -384,7 +388,7 @@ fn snapshot(
     message: Option<Message>,
 ) -> Snapshot {
     let status = match call(socket, IpcRequest::Status) {
-        Ok(IpcResponse::Status(status)) => status,
+        Ok(IpcResponse::Status(status)) => *status,
         Ok(response) => {
             return offline(challenge, message, response_message(response));
         }
@@ -487,9 +491,11 @@ fn apply(ui: &AppWindow, snapshot: &Snapshot, settings: Option<Settings>) {
     // Only touch the settings fields when the daemon's values changed, so a
     // half-finished edit survives the next poll.
     if let Some(settings) = settings {
-        let (bitrate_mbps, keyframe_seconds) = model::settings_fields(&settings);
+        let (bitrate_mbps, keyframe_seconds, duplicate_idle_frames) =
+            model::settings_fields(&settings);
         ui.set_bitrate_mbps(bitrate_mbps);
         ui.set_keyframe_seconds(keyframe_seconds);
+        ui.set_duplicate_idle_frames(duplicate_idle_frames);
     }
 
     match &snapshot.status {

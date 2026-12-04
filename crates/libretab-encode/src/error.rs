@@ -50,6 +50,11 @@ pub enum EncodeError {
     #[error("encoder is already flushed")]
     Flushed,
 
+    /// [`Encoder::encode_last`](crate::Encoder::encode_last) was called before
+    /// any frame had been encoded, so there is nothing to repeat.
+    #[error("no frame has been encoded yet")]
+    NoFrame,
+
     /// The FFmpeg backend failed.
     #[cfg(feature = "ffmpeg")]
     #[error("ffmpeg error: {0}")]

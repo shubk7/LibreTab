@@ -61,10 +61,11 @@ pub fn tray_text(status: &DaemonStatus) -> String {
 ///
 /// The daemon validates its ranges, so a value that does not fit an `i32` is
 /// clamped rather than dropped; it can only come from a corrupt status reply.
-pub fn settings_fields(settings: &Settings) -> (i32, i32) {
+pub fn settings_fields(settings: &Settings) -> (i32, i32, bool) {
     (
         i32::try_from(settings.bitrate_mbps).unwrap_or(i32::MAX),
         i32::try_from(settings.keyframe_seconds).unwrap_or(i32::MAX),
+        settings.duplicate_idle_frames,
     )
 }
 
@@ -166,9 +167,10 @@ pub fn stream_text(status: &DaemonStatus) -> String {
 pub fn counters_text(status: &DaemonStatus) -> String {
     match status.stats {
         Some(stats) => format!(
-            "{} captured  ·  {} encoded  ·  {} unchanged  ·  {} cadence  ·  {} dropped  ·  last encode {:.1} ms",
+            "{} captured  ·  {} encoded  ·  {} repeated  ·  {} unchanged  ·  {} cadence  ·  {} dropped  ·  last encode {:.1} ms",
             stats.frames_captured,
             stats.frames_encoded,
+            stats.frames_duplicated,
             stats.frames_skipped_unchanged,
             stats.frames_skipped_cadence,
             stats.packets_dropped,
@@ -223,8 +225,9 @@ mod tests {
         let settings = Settings {
             bitrate_mbps: 20,
             keyframe_seconds: 2,
+            duplicate_idle_frames: false,
         };
-        assert_eq!(settings_fields(&settings), (20, 2));
+        assert_eq!(settings_fields(&settings), (20, 2, false));
     }
 
     #[test]

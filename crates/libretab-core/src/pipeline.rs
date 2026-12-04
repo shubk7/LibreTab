@@ -39,6 +39,14 @@ pub struct PipelineConfig {
     pub bitrate_bps: u32,
     /// Periodic IDR interval in seconds.
     pub keyframe_seconds: u32,
+    /// Repeat the last frame at the stream rate while capture is idle.
+    ///
+    /// A real monitor is scanned out continuously: when nothing changes it
+    /// shows the same picture again. A damage-driven capture instead goes
+    /// silent, which makes the stream bursty. With this enabled the pipeline
+    /// keeps a steady 60 Hz signal (ADR-0028) at the cost of keeping the
+    /// encoder and the tablet decoder busy while the screen is static.
+    pub duplicate_idle_frames: bool,
 }
 
 impl Default for PipelineConfig {
@@ -46,6 +54,7 @@ impl Default for PipelineConfig {
         Self {
             bitrate_bps: DEFAULT_BITRATE_BPS,
             keyframe_seconds: DEFAULT_KEYFRAME_SECONDS,
+            duplicate_idle_frames: true,
         }
     }
 }
@@ -99,6 +108,11 @@ pub enum StepOutcome {
         /// True if the OS switched the virtual output's mode on this frame.
         mode_changed: bool,
     },
+    /// The last encoded frame was repeated to fill an idle stream slot.
+    Duplicated {
+        /// Number of encoded packets queued.
+        packets: usize,
+    },
 }
 
 /// Counters recorded by [`DisplayPipeline`].
@@ -112,6 +126,9 @@ pub struct PipelineStats {
     pub frames_skipped_cadence: u64,
     /// Frames submitted to the encoder.
     pub frames_encoded: u64,
+    /// Frames repeated from the encoder's retained picture to fill an idle
+    /// stream slot (ADR-0028).
+    pub frames_duplicated: u64,
     /// Video packets dropped by the bounded outgoing queue.
     pub packets_dropped: u64,
     /// Most recent encode duration in microseconds.
@@ -122,49 +139,68 @@ pub struct PipelineStats {
 
 /// Paces encoded frames to the tablet's declared refresh.
 ///
-/// The capture side can run faster than the stream. KWin commits an evdi
-/// output at its own frame-clock rate, which can exceed the mode's nominal
-/// refresh, and a future backend may deliver more frames than the tablet
-/// advertised. Encoding every captured frame would send more frames per
-/// second than the stream declares, wasting bitrate and decoder work. This
-/// gate accepts at most one frame per stream interval, using the capture
-/// timestamps as the clock, and leaves a slower capture untouched.
+/// A real monitor is scanned out on a fixed clock: new content is shown at
+/// the next refresh, and the previous picture is shown again when nothing
+/// changed. This gate gives the stream the same shape. It accepts at most one
+/// frame per stream interval, measured on the host clock; when the deadline
+/// arrives with no fresh capture, [`DisplayPipeline`] repeats the last frame
+/// instead. A capture that runs faster than the stream (KWin can commit an
+/// evdi output above the mode's nominal refresh) is sampled at the stream
+/// rate, so the next poll always picks up the newest content.
 #[derive(Debug, Clone, Copy)]
 struct FrameCadence {
-    /// Stream frame interval in microseconds.
-    interval_us: u64,
-    /// Capture timestamp at which the next frame may be encoded.
-    next_us: u64,
+    /// Stream frame interval.
+    interval: Duration,
+    /// Host-clock instant at which the next frame may be encoded.
+    next_at: Instant,
     /// False until the first frame establishes the stream's time origin.
     started: bool,
 }
 
 impl FrameCadence {
-    fn new(refresh_mhz: u32) -> Self {
+    fn new(refresh_mhz: u32, now: Instant) -> Self {
         Self {
-            interval_us: 1_000_000_000 / u64::from(refresh_mhz.max(1)),
-            next_us: 0,
+            // `refresh_mhz` is millihertz, so this is microseconds per frame.
+            interval: Duration::from_micros(1_000_000_000 / u64::from(refresh_mhz.max(1))),
+            next_at: now,
             started: false,
         }
     }
 
-    /// True if the frame at `pts_us` should be encoded.
+    /// Interval between stream frames in microseconds.
+    fn interval_us(&self) -> u64 {
+        u64::try_from(self.interval.as_micros()).unwrap_or(u64::MAX)
+    }
+
+    /// Time until the next stream slot, or `None` before the first frame.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.started
+            .then(|| self.next_at.saturating_duration_since(now))
+    }
+
+    /// True if a frame may be encoded now.
     ///
-    /// `force` bypasses the deadline for a keyframe or a mode change but
-    /// still advances it, so the following frames stay on the new cadence.
-    fn accept(&mut self, pts_us: u64, force: bool) -> bool {
-        if !force && self.started && pts_us < self.next_us {
+    /// `force` bypasses the deadline for a keyframe or a mode change. A
+    /// forced frame that lands early re-anchors the grid, so the next frame is
+    /// a full interval later instead of following the old slot immediately.
+    fn accept(&mut self, now: Instant, force: bool) -> bool {
+        let early = self.started && now < self.next_at;
+        if early && !force {
             return false;
         }
         if !self.started {
             self.started = true;
-            self.next_us = pts_us;
+            self.next_at = now;
         }
-        self.next_us = self.next_us.saturating_add(self.interval_us);
-        if self.next_us <= pts_us {
-            // A capture stall or a slower source must not build a backlog of
-            // frames to encode back to back.
-            self.next_us = pts_us.saturating_add(self.interval_us);
+        if early {
+            self.next_at = now + self.interval;
+        } else {
+            self.next_at += self.interval;
+            if self.next_at <= now {
+                // A capture stall must not build a backlog of frames to
+                // encode back to back when it ends.
+                self.next_at = now + self.interval;
+            }
         }
         true
     }
@@ -185,6 +221,12 @@ pub struct DisplayPipeline<D: DisplayBackend, F> {
     packets: Vec<EncodedPacket>,
     force_keyframe: bool,
     cadence: FrameCadence,
+    /// Repeat the last frame when capture is idle (ADR-0028).
+    duplicate_idle_frames: bool,
+    /// Timestamp handed to the next encoded frame. A synthetic, evenly spaced
+    /// timeline keeps the tablet decoder's presentation clock smooth even
+    /// when capture jitters or stalls.
+    next_pts_us: u64,
     stats: PipelineStats,
     capture_times: TimingWindow,
     encode_times: TimingWindow,
@@ -192,6 +234,10 @@ pub struct DisplayPipeline<D: DisplayBackend, F> {
     send_times: TimingWindow,
     last_rollup: Instant,
     destroyed: bool,
+    /// Fixed clock for unit tests, so pacing can be simulated without
+    /// sleeping. `None` means real time.
+    #[cfg(test)]
+    test_now: Option<Instant>,
 }
 
 impl<D, F> DisplayPipeline<D, F>
@@ -248,6 +294,7 @@ where
             start_msg,
         ))?;
 
+        let now = Instant::now();
         Ok(Self {
             display,
             output_id,
@@ -258,14 +305,18 @@ where
             queue,
             packets: Vec::with_capacity(4),
             force_keyframe: true,
-            cadence: FrameCadence::new(preferred.refresh_mhz),
+            cadence: FrameCadence::new(preferred.refresh_mhz, now),
+            duplicate_idle_frames: config.duplicate_idle_frames,
+            next_pts_us: 0,
             stats: PipelineStats::default(),
             capture_times: TimingWindow::default(),
             encode_times: TimingWindow::default(),
             queue_times: TimingWindow::default(),
             send_times: TimingWindow::default(),
-            last_rollup: Instant::now(),
+            last_rollup: now,
             destroyed: false,
+            #[cfg(test)]
+            test_now: None,
         })
     }
 
@@ -275,6 +326,13 @@ where
     /// # Errors
     /// Returns [`PipelineError`] on capture, encode, or control-queue errors.
     pub fn step(&mut self, timeout: Duration) -> std::result::Result<StepOutcome, PipelineError> {
+        // Capture the test clock before splitting the borrows; `clock` below
+        // explains the split.
+        #[cfg(test)]
+        let test_now = self.test_now;
+        #[cfg(not(test))]
+        let test_now = ();
+
         // Split field borrows so `frame` (borrowed from `display`) can remain
         // alive across encoder/queue updates without double-borrowing `self`.
         let Self {
@@ -288,6 +346,8 @@ where
             packets,
             force_keyframe,
             cadence,
+            duplicate_idle_frames,
+            next_pts_us,
             stats,
             capture_times,
             encode_times,
@@ -295,84 +355,148 @@ where
             ..
         } = self;
 
-        let capture_started = Instant::now();
-        let Some(frame) = display.next_frame(*output_id, timeout)? else {
-            return Ok(StepOutcome::Idle);
+        // Do not wait past the next stream slot: a repeated frame must not be
+        // late by a whole poll interval.
+        let now = clock(test_now);
+        let wait = if *duplicate_idle_frames {
+            cadence.wait(now).map_or(timeout, |due| timeout.min(due))
+        } else {
+            timeout
         };
-        capture_times.record(capture_started.elapsed());
-        stats.frames_captured += 1;
 
-        let mut mode_changed = false;
-        let frame_mode = frame.mode;
+        let capture_started = Instant::now();
+        let frame = display.next_frame(*output_id, wait)?;
+        // `next_frame` may have blocked until the slot; the pacing decision
+        // must use the instant it actually returned.
+        let now = clock(test_now);
+        let mut outcome = StepOutcome::Idle;
 
-        if frame_mode != *active_mode {
-            // Drain the old encoder before switching resolution so the decoder
-            // receives a clean stream boundary before SetMode, and drop it
-            // before the replacement is opened (B-008): NVENC's driver worker
-            // thread crashed when a new session was created while the previous
-            // one was being torn down.
-            if let Some(mut old_encoder) = encoder.take() {
-                packets.clear();
-                old_encoder.flush(packets)?;
-                enqueue_packets(queue, packets, force_keyframe, stats)?;
+        if let Some(frame) = frame {
+            capture_times.record(capture_started.elapsed());
+            stats.frames_captured += 1;
+
+            let mut mode_changed = false;
+            let frame_mode = frame.mode;
+
+            if frame_mode != *active_mode {
+                // Drain the old encoder before switching resolution so the
+                // decoder receives a clean stream boundary before SetMode, and
+                // drop it before the replacement is opened (B-008): NVENC's
+                // driver worker thread crashed when a new session was created
+                // while the previous one was being torn down.
+                if let Some(mut old_encoder) = encoder.take() {
+                    packets.clear();
+                    old_encoder.flush(packets)?;
+                    enqueue_packets(queue, packets, force_keyframe, stats)?;
+                }
+
+                let set_mode = Message::SetMode(SetMode { mode: frame_mode }).encode()?;
+                queue.push(QueuedFrame::new(
+                    Channel::Control,
+                    FrameFlags::empty(),
+                    0,
+                    set_mode,
+                ))?;
+
+                *encoder = Some(encoder_factory(frame_mode, config)?);
+                *active_mode = frame_mode;
+                *cadence = FrameCadence::new(frame_mode.refresh_mhz, now);
+                *force_keyframe = true;
+                mode_changed = true;
             }
 
-            let set_mode = Message::SetMode(SetMode { mode: frame_mode }).encode()?;
-            queue.push(QueuedFrame::new(
-                Channel::Control,
-                FrameFlags::empty(),
-                0,
-                set_mode,
-            ))?;
+            if !frame.is_dirty() && !*force_keyframe {
+                stats.frames_skipped_unchanged += 1;
+                outcome = StepOutcome::SkippedUnchanged;
+            } else if !cadence.accept(now, *force_keyframe || mode_changed) {
+                stats.frames_skipped_cadence += 1;
+                outcome = StepOutcome::SkippedCadence;
+            } else {
+                let keyframe = *force_keyframe;
+                *force_keyframe = false;
 
-            *encoder = Some(encoder_factory(frame_mode, config)?);
-            *active_mode = frame_mode;
-            *cadence = FrameCadence::new(frame_mode.refresh_mhz);
-            *force_keyframe = true;
-            mode_changed = true;
+                packets.clear();
+                let mut raw = frame.as_raw_frame(keyframe);
+                // A synthetic, evenly spaced timeline: capture jitter and
+                // stalls then cannot reorder or bunch the decoder's
+                // presentation clock.
+                raw.pts_us = *next_pts_us;
+                *next_pts_us = next_pts_us.saturating_add(cadence.interval_us());
+                let started = Instant::now();
+                // `start` opens an encoder and every mode change replaces it
+                // before reaching this point, so it cannot be `None` here.
+                let encoder = encoder
+                    .as_mut()
+                    .expect("encoder is initialized before encoding");
+                encoder.encode(&raw, packets)?;
+                let elapsed_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+                stats.last_encode_us = elapsed_us;
+                stats.frames_encoded += 1;
+                encode_times.record(Duration::from_micros(u64::from(elapsed_us)));
+
+                let encoded_count = packets.len();
+                let queue_started = Instant::now();
+                enqueue_packets(queue, packets, force_keyframe, stats)?;
+                queue_times.record(queue_started.elapsed());
+
+                outcome = StepOutcome::Encoded {
+                    packets: encoded_count,
+                    mode_changed,
+                };
+            }
         }
 
-        if !frame.is_dirty() && !*force_keyframe {
-            stats.frames_skipped_unchanged += 1;
-            return Ok(StepOutcome::SkippedUnchanged);
+        if matches!(outcome, StepOutcome::Encoded { .. }) {
+            return Ok(outcome);
         }
 
-        let keyframe = *force_keyframe;
-        if !cadence.accept(frame.pts_us, keyframe || mode_changed) {
-            stats.frames_skipped_cadence += 1;
-            return Ok(StepOutcome::SkippedCadence);
+        // Nothing fresh was encoded. Once the stream slot arrives, repeat the
+        // last picture so the tablet keeps receiving a real-monitor signal. A
+        // keyframe request forces the repeat even off-cadence, so recovery
+        // does not wait for the next slot.
+        if *duplicate_idle_frames
+            && cadence.wait(now).is_some()
+            && cadence.accept(now, *force_keyframe)
+        {
+            let keyframe = *force_keyframe;
+            *force_keyframe = false;
+
+            packets.clear();
+            let pts_us = *next_pts_us;
+            *next_pts_us = next_pts_us.saturating_add(cadence.interval_us());
+            let started = Instant::now();
+            let encoder = encoder
+                .as_mut()
+                .expect("encoder is initialized before encoding");
+            encoder.encode_last(pts_us, keyframe, packets)?;
+            let elapsed_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+            stats.last_encode_us = elapsed_us;
+            stats.frames_duplicated += 1;
+            encode_times.record(Duration::from_micros(u64::from(elapsed_us)));
+
+            let encoded_count = packets.len();
+            let queue_started = Instant::now();
+            enqueue_packets(queue, packets, force_keyframe, stats)?;
+            queue_times.record(queue_started.elapsed());
+
+            return Ok(StepOutcome::Duplicated {
+                packets: encoded_count,
+            });
         }
-        *force_keyframe = false;
 
-        packets.clear();
-        let raw = frame.as_raw_frame(keyframe);
-        let started = Instant::now();
-        // `start` opens an encoder and every mode change replaces it before
-        // reaching this point, so it cannot be `None` here.
-        let encoder = encoder
-            .as_mut()
-            .expect("encoder is initialized before encoding");
-        encoder.encode(&raw, packets)?;
-        let elapsed_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
-        stats.last_encode_us = elapsed_us;
-        stats.frames_encoded += 1;
-        encode_times.record(Duration::from_micros(u64::from(elapsed_us)));
-
-        let encoded_count = packets.len();
-        let queue_started = Instant::now();
-        enqueue_packets(queue, packets, force_keyframe, stats)?;
-        queue_times.record(queue_started.elapsed());
-
-        Ok(StepOutcome::Encoded {
-            packets: encoded_count,
-            mode_changed,
-        })
+        Ok(outcome)
     }
 
     /// Request an IDR on the next encoded frame (for example after receiving
     /// [`Message::KeyframeRequest`] from the tablet).
     pub fn request_keyframe(&mut self) {
         self.force_keyframe = true;
+    }
+
+    /// Pin the pipeline clock so tests can simulate pacing without sleeping.
+    #[cfg(test)]
+    fn set_test_now(&mut self, now: Instant) {
+        self.test_now = Some(now);
     }
 
     /// Flush all queued frames into `session`, highest priority first.
@@ -514,6 +638,19 @@ where
     }
 }
 
+/// Read the pipeline clock: a fixed instant in unit tests (so pacing can be
+/// simulated without sleeping), real time everywhere else.
+#[cfg(test)]
+fn clock(test_now: Option<Instant>) -> Instant {
+    test_now.unwrap_or_else(Instant::now)
+}
+
+/// Read the pipeline clock. Tests use the `Option<Instant>` form above.
+#[cfg(not(test))]
+fn clock(_test_now: ()) -> Instant {
+    Instant::now()
+}
+
 fn enqueue_packets(
     queue: &mut OutgoingQueue,
     packets: &mut Vec<EncodedPacket>,
@@ -564,7 +701,10 @@ mod tests {
     struct StubEncoder {
         config: EncoderConfig,
         flushed: bool,
+        has_frame: bool,
         forced_keyframes: Vec<u64>,
+        /// `(pts_us, force_keyframe)` for every repeated frame.
+        repeats: Vec<(u64, bool)>,
         drop_flag: Option<Arc<AtomicBool>>,
     }
 
@@ -580,7 +720,9 @@ mod tests {
             Ok(Self {
                 config,
                 flushed: false,
+                has_frame: false,
                 forced_keyframes: Vec::new(),
+                repeats: Vec::new(),
                 drop_flag: None,
             })
         }
@@ -616,6 +758,7 @@ mod tests {
             if frame.force_keyframe {
                 self.forced_keyframes.push(frame.pts_us);
             }
+            self.has_frame = true;
             out.push(EncodedPacket {
                 pts_us: frame.pts_us,
                 keyframe: frame.force_keyframe,
@@ -624,9 +767,45 @@ mod tests {
             Ok(())
         }
 
+        fn encode_last(
+            &mut self,
+            pts_us: u64,
+            force_keyframe: bool,
+            out: &mut Vec<EncodedPacket>,
+        ) -> std::result::Result<(), EncodeError> {
+            if !self.has_frame {
+                return Err(EncodeError::NoFrame);
+            }
+            self.repeats.push((pts_us, force_keyframe));
+            out.push(EncodedPacket {
+                pts_us,
+                keyframe: force_keyframe,
+                data: vec![0x00, 0x00, 0x00, 0x01, 0x65],
+            });
+            Ok(())
+        }
+
         fn flush(&mut self, _out: &mut Vec<EncodedPacket>) -> std::result::Result<(), EncodeError> {
             self.flushed = true;
             Ok(())
+        }
+    }
+
+    /// Duplication is off by default in tests so wall-clock assertions do not
+    /// depend on how fast the test machine is; tests about the repeat feature
+    /// enable it explicitly.
+    fn config() -> PipelineConfig {
+        PipelineConfig {
+            duplicate_idle_frames: false,
+            ..PipelineConfig::default()
+        }
+    }
+
+    /// The test default plus idle-frame repetition.
+    fn duplicate_config() -> PipelineConfig {
+        PipelineConfig {
+            duplicate_idle_frames: true,
+            ..config()
         }
     }
 
@@ -738,16 +917,22 @@ mod tests {
             FastDisplay::new(mode, 1_000_000_000 / 65_000),
             "FastTab",
             &caps(vec![mode], true),
-            PipelineConfig::default(),
+            config(),
             |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
         )
         .expect("start");
         pipeline.queue_mut().pop().expect("StartDisplay");
 
+        // Drive the pipeline clock by hand: 650 frames at 65 Hz is 10 s of
+        // simulated time, which must not be a 10 s test.
+        let mut now = Instant::now();
+        let step = Duration::from_micros(1_000_000_000 / 65_000);
         let mut encoded = 0;
         for _ in 0..650 {
+            now += step;
+            pipeline.set_test_now(now);
             if matches!(
-                pipeline.step(Duration::from_millis(1)).expect("step"),
+                pipeline.step(Duration::ZERO).expect("step"),
                 StepOutcome::Encoded { .. }
             ) {
                 encoded += 1;
@@ -782,7 +967,7 @@ mod tests {
             FakeDisplay::new(),
             "FakeTab",
             &caps(vec![m1, m2], true),
-            PipelineConfig::default(),
+            config(),
             |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
         )
         .expect("start");
@@ -849,6 +1034,186 @@ mod tests {
     }
 
     #[test]
+    fn repeats_the_last_frame_when_capture_goes_idle() {
+        let mode = DisplayMode {
+            width: 320,
+            height: 240,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![mode], true),
+            duplicate_config(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        let start = Instant::now();
+        pipeline.set_test_now(start);
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("first frame"),
+            StepOutcome::Encoded {
+                packets: 1,
+                mode_changed: false
+            }
+        );
+        let first = pipeline.queue_mut().pop().expect("first packet");
+        assert!(first.flags.contains(FrameFlags::KEYFRAME));
+        assert_eq!(first.pts_us, 0);
+
+        let id = pipeline.output_id();
+        pipeline
+            .display_mut()
+            .set_behavior(id, FakeFrameBehavior::Timeout)
+            .expect("idle");
+
+        // Nothing is due before the slot, so the stream stays quiet.
+        pipeline.set_test_now(start + Duration::from_micros(16_000));
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("early poll"),
+            StepOutcome::Idle
+        );
+
+        // At the slot the retained picture is re-sent on the next timestamp.
+        let interval = Duration::from_micros(1_000_000_000 / 60_000);
+        pipeline.set_test_now(start + interval);
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("repeat"),
+            StepOutcome::Duplicated { packets: 1 }
+        );
+        let repeat = pipeline.queue_mut().pop().expect("repeat packet");
+        assert!(!repeat.flags.contains(FrameFlags::KEYFRAME));
+        assert_eq!(
+            repeat.pts_us,
+            u64::try_from(interval.as_micros()).expect("fits")
+        );
+
+        let stats = pipeline.stats();
+        assert_eq!(stats.frames_captured, 1);
+        assert_eq!(stats.frames_encoded, 1);
+        assert_eq!(stats.frames_duplicated, 1);
+
+        pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn does_not_repeat_when_duplication_is_disabled() {
+        let mode = DisplayMode {
+            width: 320,
+            height: 240,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![mode], true),
+            config(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        let start = Instant::now();
+        pipeline.set_test_now(start);
+        pipeline.step(Duration::ZERO).expect("first frame");
+        let _ = pipeline.queue_mut().pop();
+
+        let id = pipeline.output_id();
+        pipeline
+            .display_mut()
+            .set_behavior(id, FakeFrameBehavior::Timeout)
+            .expect("idle");
+        pipeline.set_test_now(start + Duration::from_secs(1));
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("idle poll"),
+            StepOutcome::Idle
+        );
+        assert_eq!(pipeline.stats().frames_duplicated, 0);
+
+        pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn a_keyframe_request_repeats_the_last_frame_off_cadence() {
+        let mode = DisplayMode {
+            width: 320,
+            height: 240,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![mode], true),
+            duplicate_config(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        let start = Instant::now();
+        pipeline.set_test_now(start);
+        pipeline.step(Duration::ZERO).expect("first frame");
+        let _ = pipeline.queue_mut().pop();
+
+        let id = pipeline.output_id();
+        pipeline
+            .display_mut()
+            .set_behavior(id, FakeFrameBehavior::Timeout)
+            .expect("idle");
+        pipeline.request_keyframe();
+
+        // Well before the slot, but recovery must not wait for it.
+        pipeline.set_test_now(start + Duration::from_millis(1));
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("forced repeat"),
+            StepOutcome::Duplicated { packets: 1 }
+        );
+        let repeat = pipeline.queue_mut().pop().expect("repeat packet");
+        assert!(repeat.flags.contains(FrameFlags::KEYFRAME));
+
+        pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn fresh_content_wins_over_a_repeat_at_the_slot() {
+        let mode = DisplayMode {
+            width: 320,
+            height: 240,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![mode], true),
+            duplicate_config(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        let start = Instant::now();
+        pipeline.set_test_now(start);
+        pipeline.step(Duration::ZERO).expect("first frame");
+        let _ = pipeline.queue_mut().pop();
+
+        // The fake display keeps producing dirty frames, so the slot is
+        // filled by fresh content rather than a repeat.
+        pipeline.set_test_now(start + Duration::from_micros(1_000_000_000 / 60_000));
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("fresh frame"),
+            StepOutcome::Encoded {
+                packets: 1,
+                mode_changed: false
+            }
+        );
+        assert_eq!(pipeline.stats().frames_duplicated, 0);
+
+        pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
     fn stats_report_per_stage_latency() {
         let m1 = DisplayMode {
             width: 320,
@@ -859,7 +1224,7 @@ mod tests {
             FakeDisplay::new(),
             "FakeTab",
             &caps(vec![m1], true),
-            PipelineConfig::default(),
+            config(),
             |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
         )
         .expect("start");
@@ -884,16 +1249,16 @@ mod tests {
 
     #[test]
     fn cadence_holds_the_stream_rate_when_capture_runs_faster() {
-        let mut cadence = FrameCadence::new(60_000);
+        let mut now = Instant::now();
+        let mut cadence = FrameCadence::new(60_000, now);
         // 65 Hz capture for 10 simulated seconds.
-        let step_us = 1_000_000_000 / 65_000;
+        let step = Duration::from_micros(1_000_000_000 / 65_000);
         let mut accepted = 0;
-        let mut pts_us = 0;
         for _ in 0..650 {
-            if cadence.accept(pts_us, false) {
+            now += step;
+            if cadence.accept(now, false) {
                 accepted += 1;
             }
-            pts_us += step_us;
         }
         assert!(
             (595..=605).contains(&accepted),
@@ -903,17 +1268,47 @@ mod tests {
 
     #[test]
     fn cadence_passes_a_slower_capture_unchanged() {
-        let mut cadence = FrameCadence::new(60_000);
-        let step_us = 1_000_000_000 / 30_000;
+        let mut now = Instant::now();
+        let mut cadence = FrameCadence::new(60_000, now);
+        let step = Duration::from_micros(1_000_000_000 / 30_000);
         let mut accepted = 0;
-        let mut pts_us = 0;
         for _ in 0..300 {
-            if cadence.accept(pts_us, false) {
+            now += step;
+            if cadence.accept(now, false) {
                 accepted += 1;
             }
-            pts_us += step_us;
         }
         assert_eq!(accepted, 300, "a 30 Hz capture must not be throttled");
+    }
+
+    #[test]
+    fn a_forced_frame_restarts_the_slot_grid() {
+        let now = Instant::now();
+        let interval = Duration::from_micros(1_000_000_000 / 60_000);
+        let mut cadence = FrameCadence::new(60_000, now);
+        assert!(cadence.accept(now, false));
+
+        // A keyframe 1 ms after the slot is accepted despite being early; the
+        // next slot must be a full interval after it, not immediately after
+        // the old one.
+        assert!(cadence.accept(now + Duration::from_millis(1), true));
+        assert_eq!(cadence.wait(now + Duration::from_millis(1)), Some(interval));
+    }
+
+    #[test]
+    fn cadence_reports_the_wait_until_the_next_slot() {
+        let now = Instant::now();
+        let mut cadence = FrameCadence::new(60_000, now);
+        assert_eq!(cadence.wait(now), None, "no slot before the first frame");
+        assert!(cadence.accept(now, false));
+        assert_eq!(
+            cadence.wait(now),
+            Some(Duration::from_micros(1_000_000_000 / 60_000))
+        );
+        assert_eq!(
+            cadence.wait(now + Duration::from_secs(1)),
+            Some(Duration::ZERO)
+        );
     }
 
     #[test]
@@ -940,7 +1335,7 @@ mod tests {
             FakeDisplay::new(),
             "FakeTab",
             &caps(vec![m1, m2], true),
-            PipelineConfig::default(),
+            config(),
             move |mode, cfg| {
                 let call = calls_in_factory.fetch_add(1, Ordering::SeqCst);
                 if call > 0 {
@@ -984,7 +1379,7 @@ mod tests {
             FakeDisplay::new(),
             "FakeTab",
             &caps(vec![], true),
-            PipelineConfig::default(),
+            config(),
             |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
         )
         .err()
@@ -995,7 +1390,7 @@ mod tests {
             FakeDisplay::new(),
             "FakeTab",
             &caps(vec![m], false),
-            PipelineConfig::default(),
+            config(),
             |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
         )
         .err()

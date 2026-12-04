@@ -238,6 +238,7 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
     let wanted = Settings {
         bitrate_mbps: 25,
         keyframe_seconds: 3,
+        duplicate_idle_frames: false,
     };
     match call(&socket_path, IpcRequest::SetSettings { settings: wanted }) {
         IpcResponse::Ok { message } => assert!(message.contains("25 Mbit/s"), "{message}"),
@@ -258,6 +259,7 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
             settings: Settings {
                 bitrate_mbps: 0,
                 keyframe_seconds: 2,
+                ..Settings::default()
             },
         },
     ) {

@@ -129,12 +129,19 @@ TESTING.md.
 `libretabd` stores `host.key`, `peers.bin` and `config.toml` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
 
 `config.toml` holds the user-editable streaming settings (ADR-0025):
-`bitrate_mbps` (1-100) and `keyframe_seconds` (1-30). Edit it with a text
-editor, `libretab settings --bitrate-mbps 25`, or the dashboard's Streaming
+`bitrate_mbps` (1-100), `keyframe_seconds` (1-30) and `duplicate_idle_frames`
+(boolean, default `true`). Edit it with a text editor, `libretab settings
+--bitrate-mbps 25 --duplicate-idle-frames false`, or the dashboard's Streaming
 settings panel; all three write the same file through the daemon. Missing
 fields keep their defaults and unknown fields are an error, so a typo does not
 silently do nothing. Changes apply when the next session starts, not to a
 stream that is already running.
+
+`duplicate_idle_frames` is the real-monitor cadence (ADR-0028): when the screen
+is static, the pipeline re-sends the last frame at the stream rate instead of
+going silent, so the tablet receives a continuous 60 Hz signal. It costs
+continuous encoder/decoder work; turn it off for maximum battery life. It does
+not make a low-fps source smoother or reduce glass-to-glass latency.
 
 `--display` picks the backend: `fake` (default, generated frames) or `evdi` (a real virtual monitor). Everything else in the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code regardless of the backend.
 

@@ -312,7 +312,7 @@ impl Daemon {
 
     fn status(&self) -> IpcResponse {
         let shared = lock_shared(&self.shared);
-        IpcResponse::Status(DaemonStatus {
+        IpcResponse::Status(Box::new(DaemonStatus {
             protocol_version: PROTOCOL_VERSION,
             state: shared.connection,
             display_backend: self.config.display.name().to_owned(),
@@ -322,7 +322,7 @@ impl Daemon {
             stats: shared.stats,
             paired_peers: self.store.peers().iter().map(peer_summary).collect(),
             last_error: shared.last_error.clone(),
-        })
+        }))
     }
 
     /// Persist new settings and remember them for the next session.
@@ -599,6 +599,7 @@ impl Daemon {
             pipeline: PipelineConfig {
                 bitrate_bps: self.settings.bitrate_bps(),
                 keyframe_seconds: self.settings.keyframe_seconds,
+                duplicate_idle_frames: self.settings.duplicate_idle_frames,
             },
             reader_stream,
             shutdown_stream,

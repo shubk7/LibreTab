@@ -314,9 +314,14 @@ fn settings_check(data_dir: Option<&Path>) -> Check {
         Ok(settings) => Check::ok(
             "settings",
             format!(
-                "{} Mbit/s, keyframe every {} s ({})",
+                "{} Mbit/s, keyframe every {} s, duplicate idle frames {} ({})",
                 settings.bitrate_mbps,
                 settings.keyframe_seconds,
+                if settings.duplicate_idle_frames {
+                    "on"
+                } else {
+                    "off"
+                },
                 path.display()
             ),
         ),

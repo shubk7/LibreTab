@@ -170,6 +170,15 @@ Consequences: Users who build the patched module get 60 fps at 60 Hz without cha
 
 ---
 
+## ADR-0028: Repeat the last frame to keep a real-monitor stream cadence
+
+Status: Accepted
+Context: evdi capture is damage-driven: KWin commits a frame only when something changed, so a static desktop produces no frames and the tablet receives a silent, bursty stream. A real monitor is scanned out continuously — the display engine re-reads the framebuffer at the refresh rate even when nothing changed. The maintainer asked for the tablet to behave like a real monitor. ADR-0026's KWin screen-cast backend (B) is the long-term path to vsync-locked capture, but it is a milestone-sized project; the host pipeline can provide the constant signal now without touching the wire format.
+Decision: Add an optional pipeline mode (`duplicate_idle_frames`, default on, exposed as `duplicate_idle_frames` in `config.toml`, `--duplicate-idle-frames` in the CLI and a dashboard checkbox). The pipeline paces on a host-clock grid of one frame per stream interval. When a slot arrives with no fresh capture, it calls `Encoder::encode_last`, which re-sends the picture the encoder already holds with a new timestamp. Duplicates are ordinary coded frames, not still-image signalling, so the tablet decoder treats them like any other update. Encoded timestamps are a synthetic, evenly spaced timeline rather than raw capture timestamps, so jitter and stalls cannot reorder or bunch the decoder's presentation clock. A requested keyframe is repeated off-cadence so recovery does not wait for the next slot. The setting applies to the next session, like the other settings (ADR-0025); `IPC_VERSION` is 5.
+Consequences: The stream keeps a steady refresh and the tablet never sits on a frame for longer than one interval while a session is active. New content is still sampled at the stream rate, so this does not make a 26 fps source smooth and does not shorten the capture→display path — it is a presentation-cadence change, not a latency optimization. The cost is continuous encoder and decoder work while the screen is static (a few watts on the host, battery and heat on the tablet), plus the periodic IDR; users can turn it off. The real fix for missed vblanks and the evdi copy remains the portal screen-cast backend, which this mode is compatible with (the backend only changes where capture comes from).
+
+---
+
 ## Template
 
 ```

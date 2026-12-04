@@ -89,6 +89,28 @@ pub trait Encoder: Send {
         out: &mut Vec<EncodedPacket>,
     ) -> Result<(), EncodeError>;
 
+    /// Re-submit the most recently encoded frame with a new timestamp.
+    ///
+    /// This is how the pipeline keeps a steady refresh rate while the screen
+    /// is static (ADR-0028): the encoder already holds the converted picture,
+    /// so repeating it skips capture, conversion and the round trip through
+    /// the display backend. The repeat is an ordinary coded frame, not a
+    /// still-image trick, so the tablet decoder cannot tell it apart from a
+    /// real update.
+    ///
+    /// `pts_us` must be later than the previous frame's timestamp. Callers
+    /// must have completed at least one successful [`Encoder::encode`].
+    ///
+    /// # Errors
+    /// Returns [`EncodeError::NoFrame`] before the first frame, and the usual
+    /// encoder errors afterwards.
+    fn encode_last(
+        &mut self,
+        pts_us: u64,
+        force_keyframe: bool,
+        out: &mut Vec<EncodedPacket>,
+    ) -> Result<(), EncodeError>;
+
     /// Signal end of stream and append the remaining buffered packets.
     ///
     /// Calling it twice is a no-op. Encoding after this returns

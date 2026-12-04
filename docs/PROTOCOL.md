@@ -75,7 +75,8 @@ channel   u8     see table
 flags     u8     bit0 = FIRST_CHUNK, bit1 = LAST_CHUNK, bit2 = KEYFRAME, bit3 = DISCARDABLE
 chunk_len u16    payload bytes in this record (<= 65000)
 frame_id  u32    increases per logical frame on this channel
-pts_us    u64    media timestamp on the sender's clock (media channels only; 0 otherwise)
+pts_us    u64    media timestamp on the sender's clock (media channels only; 0 otherwise; a
+                 steady stream timeline, so repeated idle frames get a fresh timestamp)
 payload   bytes
 ```
 
