@@ -72,6 +72,20 @@ make -C "$build" LLVM=1 CC=clang \
 echo
 echo "module:  $build/module/evdi.ko"
 echo "libevdi: $build/library/libevdi.so.1.15.1"
+
+# The module only loads into a running kernel of the release it was built
+# against. Arch-style rolling updates ship a new kernel and headers together,
+# so an older build dies with "Invalid module format" and a build on an
+# updated-but-not-yet-rebooted system will not load either.
+built=$(modinfo "$build/module/evdi.ko" 2>/dev/null | awk '/^vermagic:/ {print $2}')
+running=$(uname -r)
+if [ -n "$built" ] && [ "$built" != "$running" ]; then
+    echo
+    echo "WARNING: the module targets kernel $built but the running kernel is $running."
+    echo "insmod will fail with 'Invalid module format' until you boot $built,"
+    echo "or the kernel headers are updated to $running and this script is re-run."
+fi
+
 echo
 echo "Load it (needs root):"
 echo "  sudo insmod $build/module/evdi.ko initial_device_count=1"
