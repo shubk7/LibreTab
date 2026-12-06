@@ -43,8 +43,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build
 ```
 
-To try it without replacing the system package, install into a private prefix
-and run that binary instead of `/usr/bin/kwin_wayland`:
+To try it without replacing the system package, install into a private prefix:
 
 ```sh
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -53,33 +52,39 @@ cmake --build build
 cmake --install build
 ```
 
-The session's systemd unit starts `/usr/bin/kwin_wayland`. Either install the
-patched binary system-wide, or point a user unit override at the private copy.
-Do not run two KWin instances on the same DRM devices.
+The installed `bin/kwin_wayland` has an RPATH to the prefix's `lib`, so it
+loads the patched `libkwin`. Do **not** instead keep `/usr/bin/kwin_wayland`
+and point `LD_LIBRARY_PATH` at the patched library: that binary has
+`cap_sys_nice=ep`, which puts the dynamic loader into secure-execution mode,
+where `LD_LIBRARY_PATH` is ignored. The patch lives in `libkwin`, but the
+loader picks which `libkwin` to use before any of it runs.
 
-Because the fix lives in `libkwin`, a lighter test swaps only that library and
-leaves the distribution `kwin_wayland` in place. Build `kwin_wayland` and
-`libkwin`, then point the loader at the private copy:
+The session's systemd unit starts `kwin_wayland_wrapper`, which resolves
+`kwin_wayland` through `PATH`. A user unit override that prepends the private
+`bin` directory is enough:
 
 ```sh
-cmake --build build --target kwin_wayland
-mkdir -p "$HOME/.local/lib/libretab-kwin-patched"
-cp build/bin/libkwin.so.*.*.* "$HOME/.local/lib/libretab-kwin-patched/"
-ln -sf libkwin.so.6.8.3 "$HOME/.local/lib/libretab-kwin-patched/libkwin.so.6"
-ln -sf libkwin.so.6 "$HOME/.local/lib/libretab-kwin-patched/libkwin.so"
 mkdir -p "$HOME/.config/systemd/user/plasma-kwin_wayland.service.d"
 cat > "$HOME/.config/systemd/user/plasma-kwin_wayland.service.d/10-libretab-kwin-patch.conf" <<'EOF'
 [Service]
-Environment=LD_LIBRARY_PATH=%h/.local/lib/libretab-kwin-patched
+Environment=PATH=%h/.local/kwin-patched/bin:/usr/local/bin:/usr/bin:/bin
 EOF
 systemctl --user daemon-reload
 ```
 
+The private binary has no file capabilities, so it is dumpable and the loader
+honours environment overrides. It still gets realtime scheduling: the session
+unit has `LimitRTPRIO=99`, so `gainRealTime()` can take `SCHED_RR` without
+`cap_sys_nice`.
+
 Restart the session (or `systemctl --user restart plasma-kwin_wayland`) and
-check that the compositor loaded the private library:
+check that the compositor runs the private binary and library:
 
 ```sh
-grep -o '/[^ ]*libkwin[^ ]*' "/proc/$(pgrep -x kwin_wayland)/maps" | head -1
+pid=$(pgrep -x kwin_wayland)
+readlink "/proc/$pid/exe"
+grep -o '/[^ ]*libkwin[^ ]*' "/proc/$pid/maps" | head -1
+ps -o cls,rtprio -p "$pid"        # expect RR 1
 ```
 
 Remove the drop-in and run `systemctl --user daemon-reload` to go back to the

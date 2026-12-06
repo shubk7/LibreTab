@@ -60,18 +60,23 @@ patched selection logic picks a hardware device for the evdi-shaped device.
 `evdi_capture`, waits for KWin to publish it, then calls `measure-cpu.sh`.
 `measure-cpu.sh` mirrors the laptop panel onto the evdi output, runs a
 full-screen animation (`spin.qml`) for 30 s and reports the average
-`kwin_wayland` CPU. It prints whether the running compositor started before or
-after the patched-libkwin override, so a stock and a patched run cannot be
+`kwin_wayland` CPU. It prints the `libkwin` the running compositor actually
+mapped (from `/proc/<pid>/maps`), so a stock and a patched run cannot be
 confused.
 
 ```sh
 # with the patched evdi module loaded
 bash spikes/s7-kwin-evdi-gpu/run.sh 30
 
-# install the patched libkwin, restart the session, then repeat
-# (see packaging/kwin/README.md for the private-prefix override)
+# run the private patched KWin, restart the session, then repeat
+# (see packaging/kwin/README.md for the PATH override)
 bash spikes/s7-kwin-evdi-gpu/run.sh 30
 ```
+
+Do not test the patch by keeping the distribution `kwin_wayland` and setting
+`LD_LIBRARY_PATH`: that binary has `cap_sys_nice`, so the loader runs in
+secure-execution mode and ignores the variable. The private binary has no file
+capabilities and gets `SCHED_RR` from the unit's `LimitRTPRIO=99`.
 
 The script enables the evdi output at 2000x1200@60, mirrors `eDP-1` onto it and
 disables it again when done. It does not need the LibreTab daemon or encoder:

@@ -7,7 +7,10 @@
 #
 # This only builds; it never installs or asks for root. The result lands in
 # target/kwin-patched/install/bin/kwin_wayland. Point a user systemd override
-# at that binary, or install it system-wide yourself.
+# at that binary, or install it system-wide yourself. The installed binary has
+# an RPATH to its own lib directory; do not try to patch the distribution
+# kwin_wayland with LD_LIBRARY_PATH, because its cap_sys_nice makes the loader
+# ignore that variable (see packaging/kwin/README.md).
 #
 # Usage: scripts/kwin/build-patched.sh [source-dir]
 #

@@ -35,8 +35,23 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-014 | fixed | encoding | Linux | The BGRA→YUV conversion took ~7.4 ms per frame under compositor load, pushing capture+encode to ~15 ms against a 16.7 ms frame budget | this commit |
 | B-015 | fixed | android | Android | The tablet's screen switched off mid-stream because the inactivity timeout saw no user interaction | this commit |
 | B-016 | fixed | display | Linux | With the evdi module unloaded, connecting a tablet killed the daemon with SIGSEGV inside `libevdi` instead of reporting a missing module | this commit |
+| B-017 | fixed | testing | Linux (KDE) | Spike S7's `LD_LIBRARY_PATH` recipe never loaded the patched `libkwin`, so the "patched" CPU run measured stock KWin | this commit |
 
 ## Entries
+
+### B-017: Spike S7's patched run measured stock KWin
+- Status: fixed
+- Area: testing (spike harness)
+- Platform: Linux (KDE), KWin 6.8.3
+- Found: 2026-12-06, by spike S7.
+- Steps to reproduce: follow the "lighter test" in `packaging/kwin/README.md`: keep `/usr/bin/kwin_wayland`, put the patched `libkwin` in a private directory and set `LD_LIBRARY_PATH` to it in the user unit, then restart the session and run `grep -o '/[^ ]*libkwin[^ ]*' "/proc/$(pgrep -x kwin_wayland)/maps"`.
+- Expected: the compositor maps the private patched `libkwin`.
+- Actual: it maps `/usr/lib/libkwin.so.6.8.3`. The "patched" CPU figures (21.9%, 24.6% of one core) were indistinguishable from the stock ones (24.3%, 26.1%).
+- Evidence: after the restart, `sudo grep ... maps` printed `/usr/lib/libkwin.so.6.8.3`; `getcap /usr/bin/kwin_wayland` reports `cap_sys_nice=ep`.
+- Root cause: a file capability makes the kernel set `AT_SECURE` on exec, so glibc runs in secure-execution mode and ignores `LD_LIBRARY_PATH` and `LD_PRELOAD`. The patch lives in `libkwin`, but the loader chooses that library before any of its code runs, so the swap never took effect.
+- Fix: this commit, 2026-12-06. Run a private KWin built with the patch and prepend its `bin` directory to the session unit's `PATH`; `kwin_wayland_wrapper` resolves `kwin_wayland` through `PATH`. The private binary has no file capabilities, so it is dumpable and honours environment overrides, and the unit's `LimitRTPRIO=99` still lets it take `SCHED_RR`.
+- Regression test: `spikes/s7-kwin-evdi-gpu/measure-cpu.sh` now prints the `libkwin` actually mapped from `/proc/<pid>/maps` (falling back to the start-time heuristic only when maps are unreadable), so a stock run cannot be reported as patched.
+- Notes: the patch itself is fine; the selection harness and a nested private-binary run both chose the internal GPU. Related: ADR-0030, spike S7.
 
 ### B-001: OutgoingQueue::push requested a keyframe on every video/camera frame
 - Status: fixed

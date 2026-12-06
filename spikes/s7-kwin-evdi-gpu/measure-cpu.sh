@@ -4,8 +4,8 @@
 # This is the end-to-end check for spike S7 (ADR-0030): the stock compositor
 # renders the evdi output with llvmpipe, the patched one on the internal GPU.
 # Run it once with the distro KWin and once after restarting the session with
-# the patched libkwin (see README.md). It prints which libkwin the running
-# compositor actually loaded, so the two runs cannot be confused.
+# the private patched KWin binary (see README.md). It prints which libkwin the
+# running compositor actually loaded, so the two runs cannot be confused.
 #
 # Usage: measure-cpu.sh [seconds] [evdi-output] [source-output]
 # Defaults: 30 seconds, DVI-I-1 mirrored from eDP-1.
@@ -38,24 +38,31 @@ pid=$(pgrep -x kwin_wayland | head -1)
     exit 1
 }
 
-# KWin sets itself non-dumpable, so /proc/<pid>/maps is root-only and the
-# loaded library cannot be inspected. Compare the compositor's start time with
-# the override's mtime instead: if KWin started before the override existed,
-# the running process still has the distro libkwin.
+# Prefer the real mapped library. The private KWin binary has no file
+# capabilities, so it is dumpable and /proc/<pid>/maps is readable. The
+# distribution binary carries cap_sys_nice, which makes it non-dumpable and
+# hides maps; for that case compare the compositor's start time with the
+# override's mtime instead.
 override="$HOME/.config/systemd/user/plasma-kwin_wayland.service.d/10-libretab-kwin-patch.conf"
-if [ -f "$override" ]; then
+loaded=$(grep -o '/[^ ]*libkwin[^ ]*' "/proc/$pid/maps" 2>/dev/null | head -1 || true)
+if [ -n "$loaded" ]; then
+    case "$loaded" in
+        *libretab-kwin-patched*) lib="patched ($loaded)" ;;
+        *) lib="distro ($loaded)" ;;
+    esac
+elif [ -f "$override" ]; then
     override_mtime=$(stat -c %Y "$override")
     hz=$(getconf CLK_TCK)
     btime=$(awk '/^btime/ {print $2}' /proc/stat)
     start_ticks=$(awk '{print $22}' "/proc/$pid/stat")
     kwin_start=$((btime + start_ticks / hz))
     if [ "$kwin_start" -gt "$override_mtime" ]; then
-        lib="patched (KWin started after the override was installed)"
+        lib="patched (maps unreadable; KWin started after the override)"
     else
-        lib="distro (KWin started before the override; restart the session)"
+        lib="distro (maps unreadable; KWin started before the override)"
     fi
 else
-    lib="distro (no LibreTab override)"
+    lib="distro (maps unreadable, no LibreTab override)"
 fi
 
 cleanup() {
