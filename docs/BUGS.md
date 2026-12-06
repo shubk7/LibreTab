@@ -35,7 +35,9 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-014 | fixed | encoding | Linux | The BGRA→YUV conversion took ~7.4 ms per frame under compositor load, pushing capture+encode to ~15 ms against a 16.7 ms frame budget | this commit |
 | B-015 | fixed | android | Android | The tablet's screen switched off mid-stream because the inactivity timeout saw no user interaction | this commit |
 | B-016 | fixed | display | Linux | With the evdi module unloaded, connecting a tablet killed the daemon with SIGSEGV inside `libevdi` instead of reporting a missing module | this commit |
-| B-017 | fixed | testing | Linux (KDE) | Spike S7's `LD_LIBRARY_PATH` recipe never loaded the patched `libkwin`, so the "patched" CPU run measured stock KWin | this commit |
+| B-017 | fixed | testing | Linux (KDE) | Spike S7's `LD_LIBRARY_PATH` recipe never loaded the patched `libkwin`, so the "patched" CPU run measured stock KWin | `ff71007` |
+| B-018 | fixed | display | Linux (KDE), Intel GPU | With the evdi output rendered on the Intel GPU, evdi hands out `ABGR8888` (RGBA byte order) and the capture path rejected it, so the output stayed dead | this commit |
+| B-019 | fixed | testing | Linux (KDE) | Spike S7's CPU script reported numbers while KWin had rejected the mirror, because it trusted `kscreen-doctor`'s queued-request success and never read the configuration back | this commit |
 
 ## Entries
 
@@ -49,9 +51,37 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: it maps `/usr/lib/libkwin.so.6.8.3`. The "patched" CPU figures (21.9%, 24.6% of one core) were indistinguishable from the stock ones (24.3%, 26.1%).
 - Evidence: after the restart, `sudo grep ... maps` printed `/usr/lib/libkwin.so.6.8.3`; `getcap /usr/bin/kwin_wayland` reports `cap_sys_nice=ep`.
 - Root cause: a file capability makes the kernel set `AT_SECURE` on exec, so glibc runs in secure-execution mode and ignores `LD_LIBRARY_PATH` and `LD_PRELOAD`. The patch lives in `libkwin`, but the loader chooses that library before any of its code runs, so the swap never took effect.
-- Fix: this commit, 2026-12-06. Run a private KWin built with the patch and prepend its `bin` directory to the session unit's `PATH`; `kwin_wayland_wrapper` resolves `kwin_wayland` through `PATH`. The private binary has no file capabilities, so it is dumpable and honours environment overrides, and the unit's `LimitRTPRIO=99` still lets it take `SCHED_RR`.
+- Fix: `ff71007`, 2026-12-06. Run a private KWin built with the patch and prepend its `bin` directory to the session unit's `PATH`; `kwin_wayland_wrapper` resolves `kwin_wayland` through `PATH`. The private binary has no file capabilities, so it is dumpable and honours environment overrides, and the unit's `LimitRTPRIO=99` still lets it take `SCHED_RR`.
 - Regression test: `spikes/s7-kwin-evdi-gpu/measure-cpu.sh` now prints the `libkwin` actually mapped from `/proc/<pid>/maps` (falling back to the start-time heuristic only when maps are unreadable), so a stock run cannot be reported as patched.
 - Notes: the patch itself is fine; the selection harness and a nested private-binary run both chose the internal GPU. Related: ADR-0030, spike S7.
+
+### B-018: The evdi capture path rejected the RGBA format the Intel GPU produces
+- Status: fixed
+- Area: display (evdi capture)
+- Platform: Linux (KDE), KWin 6.8.3, Intel iGPU
+- Found: 2026-12-06, by spike S7.
+- Steps to reproduce: install the patched KWin so the evdi output pairs with the Intel GPU (ADR-0030), load the patched evdi module, then run `libretab-display`'s `evdi_capture` example for a few seconds.
+- Expected: frames arrive, as they did with the stock (llvmpipe) compositor.
+- Actual: the holder failed with `evdi reported pixel format 0x34324241 (32 bpp), but this backend only handles BGRA8 (AR24/XR24 at 32 bpp)` and the output stayed dead.
+- Evidence: that log line; `0x34324241` spells `AB24`; `evdi_modeset.c` advertises `XRGB8888`, `ARGB8888`, `XBGR8888` and `ABGR8888` for the plane. The same example captured 255 frames as soon as the format was accepted.
+- Root cause: which of the four 32-bit formats the primary plane ends up with depends on the render device. llvmpipe's path produced `AR24` (BGRA byte order) and the Intel GPU produces `AB24` (RGBA). Userspace only accepted `AR24`/`XR24` and its conversion and PPM writer assumed BGRA.
+- Fix: this commit, 2026-12-06. Accept `AB24`/`XB24` as `PixelFormat::Rgba8`, convert either byte order with one const-generic kernel, dispatch on the frame's format in the encoder, and make the capture example honour it. evdi's plane formats are left alone: restricting them in the kernel patch would fix a userspace assumption.
+- Regression test: `evdi::tests::parses_rgba_kernel_modes`, `frame::tests::accepts_an_rgba_frame`, `convert::tests::rgba_matches_bgra_after_channel_swap` and `convert::tests::rgba_primary_colours_land_in_the_expected_chroma_quadrants`; verified end to end with a live output (`first frame 2000x1200 Rgba8`, 255 frames in 8 s).
+- Notes: ADR-0030 and spike S7. On this hardware the patch is what changes the format, which is why this only showed up now.
+
+### B-019: Spike S7's CPU script reported numbers for a mirror KWin never applied
+- Status: fixed
+- Area: testing (spike harness)
+- Platform: Linux (KDE)
+- Found: 2026-12-06, by spike S7.
+- Steps to reproduce: leave the session until it locks itself, then run `spikes/s7-kwin-evdi-gpu/run.sh 30` with the evdi output present.
+- Expected: the script measures `kwin_wayland` with the evdi output mirrored, or stops with an error.
+- Actual: it printed 24.3%/26.1% (stock) and 24.0%/24.7% (patched) of one core. The evdi output was `disabled` the whole time: KWin had rejected the mirror with `EACCES`, and the CPU measured was the lockscreen animation. An earlier 18.6% "patched" sample was taken after the holder had already failed, so it had no live output either.
+- Evidence: the journal at the run time shows `drmModeListLessees() failed: Permission denied` and `Applying output configuration failed: EACCESS` next to `kscreenlocker_greet` starting; `kscreen-doctor -o` showed `disabled` for `DVI-I-1`; `loginctl show-session -p LockedHint` was `yes`.
+- Root cause: the script trusted `kscreen-doctor`'s exit status, which only reports that a request was queued. It also killed the `cargo run` wrapper instead of the capture process (which could leave a holder alive for its full timeout), started a fresh animation client per window so its startup fell inside the sample, and published one absolute number with no baseline to subtract.
+- Fix: this commit, 2026-12-06. Read the configuration back and require `enabled` plus `replication source:<source index>` before sampling; refuse a locked session; build first and run the capture binary directly; start one animation for the whole run; alternate evdi-on and evdi-off windows and report the pairwise difference; print the pixel format and a 2 s frame heartbeat so a dead output cannot look cheap.
+- Regression test: the checks live in `spikes/s7-kwin-evdi-gpu/measure-cpu.sh` and abort the run (exercised against a locked session and a rejected configuration). A CPU number itself is not a test.
+- Notes: ADR-0030 and spike S7. Also invalidated the stock/patched comparison quoted in B-017.
 
 ### B-001: OutgoingQueue::push requested a keyframe on every video/camera frame
 - Status: fixed

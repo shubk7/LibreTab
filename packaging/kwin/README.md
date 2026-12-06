@@ -6,7 +6,8 @@ but no render node. KWin 6.7+ pairs display devices with render devices in
 only considers render devices on the platform bus. On an x86 hybrid laptop the
 GPUs are on the PCI bus, so no hardware candidate exists and KWin falls back to
 its udmabuf/llvmpipe software device. The compositor then renders the tablet
-output on the CPU (~17% of one core at 2000x1200 in S1).
+output on the CPU (~17% of one core at 2000x1200 in S1, against 5-9% with the
+patch in S7).
 
 `0001-render-platform-display-devices-on-a-gpu.patch` lets a display-only
 platform device (no `DRM_NODE_RENDER`) pair with any render device, and prefers
@@ -100,8 +101,9 @@ Couldn't find any render device for /dev/dri/cardN
 
 for the evdi card, and `journalctl` with `QT_LOGGING_RULES` set to
 `kwin_core.debug=true;kwin_drm.debug=true` should show the evdi output paired
-with the hardware GPU. Measure with `just evdi-rate` and a real session
-(`docs/bench/2026-12-03-evdi-capture-rate.md`) before and after.
+with the hardware GPU. Measure the commit rate with `just evdi-rate` and the
+compositor cost with `bash spikes/s7-kwin-evdi-gpu/run.sh 30`, in a real
+session (`docs/bench/2026-12-03-evdi-capture-rate.md`), before and after.
 
 ## Risk
 

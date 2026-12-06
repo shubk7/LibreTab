@@ -56,70 +56,88 @@ patched selection logic picks a hardware device for the evdi-shaped device.
 
 ## CPU measurement
 
-`run.sh` is the one-command form: it holds an evdi output with
-`evdi_capture`, waits for KWin to publish it, then calls `measure-cpu.sh`.
-`measure-cpu.sh` mirrors the laptop panel onto the evdi output, runs a
-full-screen animation (`spin.qml`) for 30 s and reports the average
-`kwin_wayland` CPU. It prints the `libkwin` the running compositor actually
-mapped (from `/proc/<pid>/maps`), so a stock and a patched run cannot be
-confused.
+`run.sh` is the one-command form; it calls `measure-cpu.sh`, which:
+
+1. builds `evdi_capture` and runs the binary directly (not through
+   `cargo run`, whose wrapper a `kill` would leave behind) to hold one evdi
+   output;
+2. enables that output at 2000x1200@60 and mirrors `eDP-1` onto it, then
+   **reads the configuration back** and refuses to continue unless KWin
+   reports the output `enabled` and replicating the source;
+3. runs one full-screen colour animation (`spin.qml`) for the whole run, and
+   measures `kwin_wayland`'s CPU for `duration` seconds with the evdi output on
+   and off, alternating, several times;
+4. reports the pairwise difference, which is the evdi output's cost. The
+   animation costs the compositor ~8% of one core by itself on a 165 Hz panel,
+   so an absolute number would say more about the animation than about evdi;
+5. prints the `libkwin` the running compositor actually mapped (from
+   `/proc/<pid>/maps`), so stock and patched runs cannot be confused, and the
+   pixel format and frame cadence evdi reported, so a dead output cannot be
+   mistaken for a free one.
 
 ```sh
-# with the patched evdi module loaded
+# stock KWin, then restart the session with the private patched binary
+# (packaging/kwin/README.md) and repeat
 bash spikes/s7-kwin-evdi-gpu/run.sh 30
 
-# run the private patched KWin, restart the session, then repeat
-# (see packaging/kwin/README.md for the PATH override)
-bash spikes/s7-kwin-evdi-gpu/run.sh 30
+# longer windows, more pairs
+bash spikes/s7-kwin-evdi-gpu/measure-cpu.sh 60 DVI-I-1 eDP-1 3
 ```
 
 Do not test the patch by keeping the distribution `kwin_wayland` and setting
 `LD_LIBRARY_PATH`: that binary has `cap_sys_nice`, so the loader runs in
-secure-execution mode and ignores the variable. The private binary has no file
-capabilities and gets `SCHED_RR` from the unit's `LimitRTPRIO=99`.
+secure-execution mode and ignores the variable (B-017). The private binary has
+no file capabilities and gets `SCHED_RR` from the unit's `LimitRTPRIO=99`.
 
-The script enables the evdi output at 2000x1200@60, mirrors `eDP-1` onto it and
-disables it again when done. It does not need the LibreTab daemon or encoder:
-this measures the compositor's per-output cost, which is what the patch
-changes. The evdi commit cap (ADR-0026/0027) is a separate measurement.
+Measure **unlocked and on AC power**: a locked session makes KWin reject the
+output configuration and an idle battery scales the CPU frequency down, and
+both produce numbers that look plausible while measuring nothing (B-019). The
+script refuses to run while the session is locked; check the power state
+yourself.
+
+The script does not need the LibreTab daemon or encoder: it measures the
+compositor's per-output cost, which is what the patch changes. The evdi commit
+cap (ADR-0026/0027) is a separate measurement.
 
 ## Result
 
 Measured on 2026-12-06 on the dev laptop (Intel RPL-S iGPU, NVIDIA RTX 4050,
-panel on Intel), KWin 6.8.3, no evdi module loaded:
+panel on Intel), KWin 6.8.3.
+
+Selection and rendering, both confirmed:
 
 - Stock KWin 6.8.3, with a fake display-only platform device shaped like evdi,
   chooses `llvmpipe` (`/dev/udmabuf`, software).
 - The patched KWin chooses `Intel® Graphics` (`/dev/dri/renderD128`, internal,
   hardware). The NVIDIA GPU is present but not preferred.
+- End to end, the patched compositor really does hand evdi GPU-rendered
+  frames: evdi reports `ABGR8888` (`AB24`, RGBA byte order) instead of the
+  `ARGB8888` (`AR24`) the software path produced, with full-screen damage
+  while the output is enabled. Supporting that format in userspace is B-018.
 
-The selection test uses the real `GpuManager` from each library, so the patch
-fixes the pairing on this hybrid machine without restarting the session.
-Evidence (patched build; the stock build ends in `chosen: llvmpipe`):
+CPU cost with the evdi output enabled, `eDP-1` (1920x1200@165) mirrored onto
+`DVI-I-1` (2000x1200@60), a full-screen colour animation for 30 s per window:
 
-```
-render devices:
-  llvmpipe                           path=/dev/udmabuf       internal=0 software=1 drm=0
-  NVIDIA GeForce RTX 4050 Laptop GPU path=/dev/dri/renderD129 internal=0 software=0 drm=1
-  Intel® Graphics                    path=/dev/dri/renderD128 internal=1 software=0 drm=1
-chosen: Intel® Graphics path=/dev/dri/renderD128 internal=1 software=0
-```
-
-CPU cost with the evdi output enabled, eDP-1 (1920x1200@165) mirrored onto
-DVI-I-1 (2000x1200@60), a full-screen colour animation for 30 s, two runs:
-
-| KWin | `kwin_wayland` CPU |
+| KWin | evdi output cost |
 |---|---|
-| stock 6.8.3 (llvmpipe) | 26.1%, 24.3% of one core |
-| patched (internal GPU) | pending the session restart |
+| stock 6.8.3 (llvmpipe) | not re-measured; S1 saw 13% idle → 30% driven at 2000x1200, i.e. ~17 points |
+| patched (internal GPU) | 5.4% and 8.8% of one core (3 pairs: 17.2/22.5/11.3 against 8.2/7.9/8.5) |
 
-The stock number is higher than S1's ~17% because this workload drives a
-165 Hz source output as well as the 60 Hz evdi output; the patched run uses the
-same workload, so the difference is the llvmpipe cost. The evdi commit cap
-itself is unchanged (ADR-0026/0027).
+The patched figure is provisional: it was measured on battery with the
+`powersave` governor, where the iGPU and CPU clock change during the run (the
+"evdi on" samples span 11-23% while "evdi off" stays at 8%). The direction
+matches S1's llvmpipe observation - the GPU path costs clearly less - but the
+stock row has to be re-taken with this script, on AC, before the numbers are
+comparable.
+
+Earlier numbers in this file (24.3%/26.1% stock, 18.6%/24.0%/24.7% patched)
+were wrong and are kept only in the bug ledger: the session had locked itself,
+KWin rejected the mirror with `EACCES`, and the script measured the lockscreen
+animation with no evdi output enabled (B-019).
 
 ## Recommendation
 
-Carry the patch (ADR-0030) and require it for the KWin path. The stock CPU
-baseline is recorded above; finish the patched row after a session restart,
+Carry the patch (ADR-0030) and require it for the KWin path: it is the only way
+KWin renders the tablet output on the GPU, and the GPU path is what Mutter and
+wlroots already do. Finish the stock row on AC power with the same script,
 then upstream the patch to KWin so it does not have to be rebased forever.
