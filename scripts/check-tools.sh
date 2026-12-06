@@ -50,6 +50,8 @@ check virsh         optional "sudo pacman -S libvirt"
 check virt-install  optional "sudo pacman -S virt-install"
 check qemu-img      optional "sudo pacman -S qemu-desktop"
 check swtpm         optional "sudo pacman -S swtpm"
+check xorriso       optional "sudo pacman -S libisoburn (builds the answer ISO)"
+check virt-host-validate optional "sudo pacman -S libvirt"
 
 echo "evdi module build (just evdi-stock / just evdi-patch; see docs/DEVELOPMENT.md):"
 check clang         optional "sudo pacman -S clang (CachyOS kernels are clang-built; GCC cannot parse their -mllvm flags)"
