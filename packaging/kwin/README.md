@@ -6,7 +6,7 @@ but no render node. KWin 6.7+ pairs display devices with render devices in
 only considers render devices on the platform bus. On an x86 hybrid laptop the
 GPUs are on the PCI bus, so no hardware candidate exists and KWin falls back to
 its udmabuf/llvmpipe software device. The compositor then renders the tablet
-output on the CPU (~17% of one core at 2000x1200 in S1, against 5-9% with the
+output on the CPU (~17% of one core at 2000x1200 in S1, against ~4% with the
 patch in S7).
 
 `0001-render-platform-display-devices-on-a-gpu.patch` lets a display-only

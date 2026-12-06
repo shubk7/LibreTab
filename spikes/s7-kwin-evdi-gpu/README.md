@@ -116,24 +116,43 @@ Selection and rendering, both confirmed:
   while the output is enabled. Supporting that format in userspace is B-018.
 
 CPU cost with the evdi output enabled, `eDP-1` (1920x1200@165) mirrored onto
-`DVI-I-1` (2000x1200@60), a full-screen colour animation for 30 s per window:
+`DVI-I-1` (2000x1200@60), a full-screen colour animation, 90 s per window,
+on AC, `powersave` governor:
 
 | KWin | evdi output cost |
 |---|---|
 | stock 6.8.3 (llvmpipe) | not re-measured; S1 saw 13% idle → 30% driven at 2000x1200, i.e. ~17 points |
-| patched (internal GPU) | 5.4% and 8.8% of one core (3 pairs: 17.2/22.5/11.3 against 8.2/7.9/8.5) |
+| patched (internal GPU) | 4.2% of one core (four pairs: 4.6, 2.5, 7.0, 2.7; on 9.5-13.8%, off 6.8-7.4%) |
 
-The patched figure is provisional: it was measured on battery with the
-`powersave` governor, where the iGPU and CPU clock change during the run (the
-"evdi on" samples span 11-23% while "evdi off" stays at 8%). The direction
-matches S1's llvmpipe observation - the GPU path costs clearly less - but the
-stock row has to be re-taken with this script, on AC, before the numbers are
-comparable.
-
+Short windows overestimate: 30 s windows gave 5-12% because bursts and the
+first-enable swapchain/shader setup land inside a sample, so the script now
+runs an unmeasured on/off cycle first and 90 s is the recommended window.
 Earlier numbers in this file (24.3%/26.1% stock, 18.6%/24.0%/24.7% patched)
 were wrong and are kept only in the bug ledger: the session had locked itself,
 KWin rejected the mirror with `EACCES`, and the script measured the lockscreen
 animation with no evdi output enabled (B-019).
+
+### Taking the stock row
+
+The stock row needs a compositor restart, which ends the terminal the
+measurement runs from, so do it by hand:
+
+```sh
+# 1. in the patched session: hide the override
+mv ~/.config/systemd/user/plasma-kwin_wayland.service.d/10-libretab-kwin-patch.conf \
+   ~/.config/systemd/user/plasma-kwin_wayland.service.d/10-libretab-kwin-patch.conf.off
+
+# 2. log out and back in, then in the stock session:
+cd ~/Projects/libretab
+bash spikes/s7-kwin-evdi-gpu/measure-cpu.sh 90 DVI-I-1 eDP-1 2 | tee /tmp/opencode/s7-stock.log
+
+# 3. restore the override and log out and back in
+mv ~/.config/systemd/user/plasma-kwin_wayland.service.d/10-libretab-kwin-patch.conf.off \
+   ~/.config/systemd/user/plasma-kwin_wayland.service.d/10-libretab-kwin-patch.conf
+```
+
+With the override hidden the script prints `distro (maps unreadable, no
+LibreTab override)`, which is the expected stock label.
 
 ## Recommendation
 

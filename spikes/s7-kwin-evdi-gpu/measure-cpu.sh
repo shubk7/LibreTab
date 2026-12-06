@@ -22,6 +22,7 @@
 #
 # Usage: measure-cpu.sh [seconds] [evdi-output] [source-output] [pairs]
 # Defaults: 30 seconds per window, DVI-I-1 mirrored from eDP-1, 2 pairs.
+# 30 s shows the shape; use 90 s for a number worth recording.
 #
 # Needs the evdi module loaded (`sudo insmod ... initial_device_count=1`) and
 # `kscreen-doctor`, `qml6`, `getconf`, `cargo`. It leaves no evdi output and
@@ -173,6 +174,11 @@ sleep 3
 
 on_values=()
 off_values=()
+# The first time the output is enabled KWin allocates its swapchain and warms
+# up shaders, which costs far more than a steady-state frame. Do one unmeasured
+# on/off cycle first so that cost does not land in the first sample.
+enable_output
+disable_output
 for _ in $(seq 1 "$pairs"); do
     enable_output
     on_values+=("$(measure)")
