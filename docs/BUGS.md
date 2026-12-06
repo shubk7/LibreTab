@@ -36,8 +36,8 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-015 | fixed | android | Android | The tablet's screen switched off mid-stream because the inactivity timeout saw no user interaction | this commit |
 | B-016 | fixed | display | Linux | With the evdi module unloaded, connecting a tablet killed the daemon with SIGSEGV inside `libevdi` instead of reporting a missing module | this commit |
 | B-017 | fixed | testing | Linux (KDE) | Spike S7's `LD_LIBRARY_PATH` recipe never loaded the patched `libkwin`, so the "patched" CPU run measured stock KWin | `ff71007` |
-| B-018 | fixed | display | Linux (KDE), Intel GPU | With the evdi output rendered on the Intel GPU, evdi hands out `ABGR8888` (RGBA byte order) and the capture path rejected it, so the output stayed dead | this commit |
-| B-019 | fixed | testing | Linux (KDE) | Spike S7's CPU script reported numbers while KWin had rejected the mirror, because it trusted `kscreen-doctor`'s queued-request success and never read the configuration back | this commit |
+| B-018 | fixed | display | Linux (KDE), Intel GPU | With the evdi output rendered on the Intel GPU, evdi hands out `ABGR8888` (RGBA byte order) and the capture path rejected it, so the output stayed dead | `5fb1bf1` |
+| B-019 | fixed | testing | Linux (KDE) | Spike S7's CPU script reported numbers while KWin had rejected the mirror, because it trusted `kscreen-doctor`'s queued-request success and never read the configuration back | `a1b73b2` |
 
 ## Entries
 
@@ -65,7 +65,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: the holder failed with `evdi reported pixel format 0x34324241 (32 bpp), but this backend only handles BGRA8 (AR24/XR24 at 32 bpp)` and the output stayed dead.
 - Evidence: that log line; `0x34324241` spells `AB24`; `evdi_modeset.c` advertises `XRGB8888`, `ARGB8888`, `XBGR8888` and `ABGR8888` for the plane. The same example captured 255 frames as soon as the format was accepted.
 - Root cause: which of the four 32-bit formats the primary plane ends up with depends on the render device. llvmpipe's path produced `AR24` (BGRA byte order) and the Intel GPU produces `AB24` (RGBA). Userspace only accepted `AR24`/`XR24` and its conversion and PPM writer assumed BGRA.
-- Fix: this commit, 2026-12-06. Accept `AB24`/`XB24` as `PixelFormat::Rgba8`, convert either byte order with one const-generic kernel, dispatch on the frame's format in the encoder, and make the capture example honour it. evdi's plane formats are left alone: restricting them in the kernel patch would fix a userspace assumption.
+- Fix: `5fb1bf1`, 2026-12-06. Accept `AB24`/`XB24` as `PixelFormat::Rgba8`, convert either byte order with one const-generic kernel, dispatch on the frame's format in the encoder, and make the capture example honour it. evdi's plane formats are left alone: restricting them in the kernel patch would fix a userspace assumption.
 - Regression test: `evdi::tests::parses_rgba_kernel_modes`, `frame::tests::accepts_an_rgba_frame`, `convert::tests::rgba_matches_bgra_after_channel_swap` and `convert::tests::rgba_primary_colours_land_in_the_expected_chroma_quadrants`; verified end to end with a live output (`first frame 2000x1200 Rgba8`, 255 frames in 8 s).
 - Notes: ADR-0030 and spike S7. On this hardware the patch is what changes the format, which is why this only showed up now.
 
@@ -79,7 +79,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Actual: it printed 24.3%/26.1% (stock) and 24.0%/24.7% (patched) of one core. The evdi output was `disabled` the whole time: KWin had rejected the mirror with `EACCES`, and the CPU measured was the lockscreen animation. An earlier 18.6% "patched" sample was taken after the holder had already failed, so it had no live output either.
 - Evidence: the journal at the run time shows `drmModeListLessees() failed: Permission denied` and `Applying output configuration failed: EACCESS` next to `kscreenlocker_greet` starting; `kscreen-doctor -o` showed `disabled` for `DVI-I-1`; `loginctl show-session -p LockedHint` was `yes`.
 - Root cause: the script trusted `kscreen-doctor`'s exit status, which only reports that a request was queued. It also killed the `cargo run` wrapper instead of the capture process (which could leave a holder alive for its full timeout), started a fresh animation client per window so its startup fell inside the sample, and published one absolute number with no baseline to subtract.
-- Fix: this commit, 2026-12-06. Read the configuration back and require `enabled` plus `replication source:<source index>` before sampling; refuse a locked session; build first and run the capture binary directly; start one animation for the whole run; alternate evdi-on and evdi-off windows and report the pairwise difference; print the pixel format and a 2 s frame heartbeat so a dead output cannot look cheap.
+- Fix: `a1b73b2`, 2026-12-06. Read the configuration back and require `enabled` plus `replication source:<source index>` before sampling; refuse a locked session; build first and run the capture binary directly; start one animation for the whole run; alternate evdi-on and evdi-off windows and report the pairwise difference; print the pixel format and a 2 s frame heartbeat so a dead output cannot look cheap.
 - Regression test: the checks live in `spikes/s7-kwin-evdi-gpu/measure-cpu.sh` and abort the run (exercised against a locked session and a rejected configuration). A CPU number itself is not a test.
 - Notes: ADR-0030 and spike S7. Also invalidated the stock/patched comparison quoted in B-017.
 
