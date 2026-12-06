@@ -119,10 +119,21 @@ CPU cost with the evdi output enabled, `eDP-1` (1920x1200@165) mirrored onto
 `DVI-I-1` (2000x1200@60), a full-screen colour animation, 90 s per window,
 on AC, `powersave` governor:
 
-| KWin | evdi output cost |
-|---|---|
-| stock 6.8.3 (llvmpipe) | not re-measured; S1 saw 13% idle → 30% driven at 2000x1200, i.e. ~17 points |
-| patched (internal GPU) | 4.2% of one core (four pairs: 4.6, 2.5, 7.0, 2.7; on 9.5-13.8%, off 6.8-7.4%) |
+| KWin | evdi output cost | kwin CPU, output on / off |
+|---|---|---|
+| stock 6.8.3 (llvmpipe) | 10.9% of one core (10.9, 10.9) | 17.9/17.8% on, 7.0/6.9% off |
+| patched (internal GPU) | 4.2% of one core (4.6, 2.5, 7.0, 2.7) | 9.5-13.8% on, 6.8-7.4% off |
+
+Both configurations share the same ~7% baseline, so the delta is the evdi
+output and nothing else. The GPU path costs about 2.5x less: at 2000x1200 a
+llvmpipe output takes a tenth of a core away from the encoder, the GPU path a
+few percent. llvmpipe is perfectly repeatable (10.9% in both pairs) while the
+GPU path varies between 2.5 and 7% from window to window, so read the patched
+figure as "about 4%".
+
+S1's ~17 points are not comparable: that run drove a mostly static desktop at
+~50 fps, not a 60 fps full-screen animation. This table is the like-for-like
+measurement; S1 is only a sanity check on the order of magnitude.
 
 Short windows overestimate: 30 s windows gave 5-12% because bursts and the
 first-enable swapchain/shader setup land inside a sample, so the script now
@@ -132,10 +143,10 @@ were wrong and are kept only in the bug ledger: the session had locked itself,
 KWin rejected the mirror with `EACCES`, and the script measured the lockscreen
 animation with no evdi output enabled (B-019).
 
-### Taking the stock row
+### Re-taking the baseline
 
-The stock row needs a compositor restart, which ends the terminal the
-measurement runs from, so do it by hand:
+Hiding the unit override ends the session the measurement runs from, so the
+stock row is taken by hand:
 
 ```sh
 # 1. in the patched session: hide the override
@@ -157,6 +168,7 @@ LibreTab override)`, which is the expected stock label.
 ## Recommendation
 
 Carry the patch (ADR-0030) and require it for the KWin path: it is the only way
-KWin renders the tablet output on the GPU, and the GPU path is what Mutter and
-wlroots already do. Finish the stock row on AC power with the same script,
-then upstream the patch to KWin so it does not have to be rebased forever.
+KWin renders the tablet output on the GPU, the GPU path is what Mutter and
+wlroots already do, and at 2000x1200 it takes the output's compositor cost from
+~11% of one core to ~4%. Upstream the patch to KWin so it does not have to be
+rebased forever.
