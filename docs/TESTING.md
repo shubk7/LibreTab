@@ -46,6 +46,8 @@ Timeouts are the caller's responsibility: `pair`/`reconnect` block on the transp
 
 `libretab-display` unit tests (`just test`) verify EDID 1.4 generation (base block layout, Standard Timings, DisplayID 1.3 extension overflow, checksums, invalid/oversized mode rejection) and `FakeDisplay` lifecycle (frame capture, dirty/unchanged/timeout behavior, mode switching, destroy). When `edid-decode` is installed, `cargo test -p libretab-display edid_decode -- --ignored` verifies `edid-decode --check` passes with zero warnings.
 
+`just kwin-patch` builds KWin with the display-only platform GPU fix (ADR-0030). With evdi loaded, check that the evdi card is paired with the internal GPU rather than the software device (spike S7's test harness prints the selection); the distro build composites with llvmpipe and shows the cost in `kwin_wayland` CPU. Compare `kwin_wayland` CPU with both builds during a session (`top -b -p "$(pgrep -x kwin_wayland)"`).
+
 ### Tier 2: VM harness
 
 Goal: check function in clean, repeatable environments. VMs never measure performance.

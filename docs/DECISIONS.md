@@ -179,6 +179,15 @@ Consequences: The stream keeps a steady refresh and the tablet never sits on a f
 
 ---
 
+## ADR-0030: Render display-only platform outputs on the primary GPU in KWin
+
+Status: Accepted (selection verified on the dev laptop; end-to-end CPU measurement pending a session restart)
+Context: evdi is a `DRM_BUS_PLATFORM` display device with a primary node but no render node. KWin 6.7+ `GpuManager::findCompatibleRenderDevice()` only pairs a platform display device with a render device on the platform bus. On x86 hybrid graphics the GPUs are PCI devices, so no hardware candidate remains and KWin falls back to its udmabuf/llvmpipe software device: the tablet output is composited on the CPU (~17% of one core at 2000x1200, S1). Mutter and wlroots/Aquamarine render on the primary GPU and copy into the virtual output, so KWin is the outlier.
+Decision: Carry a small KWin patch (`packaging/kwin/`, built with `just kwin-patch`) that treats a display-only platform device (no `DRM_NODE_RENDER`) as compatible with any render device and prefers the internal GPU, which is normally the compositor's primary device. Require it for the KWin path. Keep evdi as the only Linux extend path; do not add a compositor-specific backend. Upstream the patch when possible and rebase it per KWin release.
+Consequences: evdi is rendered on the GPU, removing the llvmpipe CPU cost and matching the other compositors. LibreTab requires a patched KWin for GPU compositing, so the packaging notes must say so and `packaging/kwin/README.md` must explain how to build and verify it; `libretab doctor` reports the compositor but cannot tell a patched from a stock KWin, so it does not claim to. The patch is a deliberate deviation from KWin's current device pairing, adds a rebase cost per KWin release and must be re-tested on hybrid and SoC hardware.
+
+---
+
 ## Template
 
 ```

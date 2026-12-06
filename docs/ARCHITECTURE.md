@@ -70,7 +70,7 @@ trait DisplayBackend {
 ```
 - Pure-Rust EDID 1.4 builder (`build_edid`) converts the tablet's mode list into Detailed Timing Descriptors (CVT Reduced Blanking) plus Standard Timings and a DisplayID 1.3 Type I extension when needed.
 - `FakeDisplay` generates deterministic moving BGRA frames, dirty rects, timeouts, and mode switches in memory so the host pipeline runs headless in CI.
-- Linux: evdi (`EvdiBackend`). Custom EDID carries the tablet's mode list. evdi is the Linux extend path; there is no compositor-native fallback (ADR-0003).
+- Linux: evdi (`EvdiBackend`). Custom EDID carries the tablet's mode list. evdi is the Linux extend path; there is no compositor-native fallback (ADR-0003). KWin 6.7+ composites the evdi output with llvmpipe unless it is patched, so `packaging/kwin/` carries a small `GpuManager` fix (ADR-0030); the display backend itself stays compositor-agnostic.
 - Windows: IddCx driver, accessed via IOCTLs and shared D3D11 textures.
 
 ### Encode (`libretab-encode`)

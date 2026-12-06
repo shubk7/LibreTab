@@ -1,0 +1,34 @@
+diff --git a/src/core/gpumanager.cpp b/src/core/gpumanager.cpp
+index d70a3a2..bfb1f02 100644
+--- a/src/core/gpumanager.cpp
++++ b/src/core/gpumanager.cpp
+@@ -175,6 +175,15 @@ RenderDevice *GpuManager::findCompatibleRenderDevice(drmDevicePtr device) const
+             return true;
+         }
+         if (device->bustype == DRM_BUS_PLATFORM) {
++            // A display-only platform device (for example evdi) has no render
++            // node and no same-bus GPU to pair with. Allow any render device so
++            // the output is composited on a GPU instead of falling back to
++            // llvmpipe. Platform devices that do have a render node keep the
++            // same-bus rule, because their buffers are not necessarily
++            // shareable with a PCI GPU.
++            if (!(device->available_nodes & (1 << DRM_NODE_RENDER))) {
++                return true;
++            }
+             // devices with bus "platform" can be assumed to be compatible.
+             return renderDevice->drmDevice()->busType() == DRM_BUS_PLATFORM;
+         } else {
+@@ -213,6 +222,13 @@ RenderDevice *GpuManager::findCompatibleRenderDevice(drmDevicePtr device) const
+             if (sameDeviceLeft != sameDeviceRight) {
+                 return sameDeviceLeft;
+             }
++            // A display-only platform device has no matching render device, so
++            // prefer the internal GPU: that is normally the one the compositor
++            // selects as primary, and rendering on it avoids an extra
++            // cross-GPU copy for the rest of the desktop.
++            if (left->isInternal() != right->isInternal()) {
++                return left->isInternal();
++            }
+             // prefer render nodes over KMS nodes
+             if (left->drmDevice()->isKMS() != right->drmDevice()->isKMS()) {
+                 return !left->drmDevice()->isKMS();

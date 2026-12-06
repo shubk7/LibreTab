@@ -36,6 +36,11 @@ systemctl --user enable --now libretab.service
 - The patched evdi module and `libevdi`, built from `packaging/evdi/` with
   `just evdi-patch` (ADR-0027). Stock evdi commits at ~50 fps on KWin, so the
   patch is required; the release bundle does not ship it.
+- A KWin built with the GPU-rendering fix from `packaging/kwin/` (`just
+  kwin-patch`, ADR-0030). KWin 6.7+ composites evdi outputs with llvmpipe
+  because evdi has no render node; the patch pairs it with the internal GPU.
+  Without it the stream works but the compositor burns CPU. The release bundle
+  does not ship KWin.
 - A tablet running the LibreTab Android app.
 
 Load evdi with at least one pre-created node, because creating one at runtime

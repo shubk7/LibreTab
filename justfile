@@ -77,6 +77,10 @@ evdi-patch *args:
 evdi-stock *args:
     @bash scripts/evdi/build-patched.sh --stock {{ args }}
 
+# Build a KWin with the evdi GPU-rendering fix (not part of CI; see packaging/kwin/README.md)
+kwin-patch *args:
+    @bash scripts/kwin/build-patched.sh {{ args }}
+
 # Build the Rust shared library and generate the Kotlin bindings (default arm64-v8a)
 android-rust *abis:
     bash scripts/android/build-rust.sh {{ abis }}

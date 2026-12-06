@@ -48,6 +48,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just evdi-rate` | Tier 3: measure the compositor's commit cadence on an evdi output (release build; needs the module loaded and a mirrored/moving desktop) |
 | `just evdi-patch` | Build the required pageflip-at-commit evdi module and libevdi from the vendored patch (loading it needs root) |
 | `just evdi-stock` | Build unmodified stock evdi + libevdi into `target/evdi-stock`, the baseline for capture-rate comparisons |
+| `just kwin-patch` | Build a KWin with the evdi GPU-rendering fix into `target/kwin-patched` (not part of CI; needs KWin build deps) |
 | `just android-rust` | Build `liblibretab_android.so` and generate the UniFFI Kotlin bindings (extra ABIs as arguments, e.g. `just android-rust arm64-v8a x86_64`) |
 | `just android` | Build the Android debug APK (runs `android-rust` first) |
 | `just android-test` | Kotlin lint (ktlint, detekt) and JVM unit tests |
@@ -169,6 +170,8 @@ just daemon -- --display evdi
 `kscreen-doctor -o` shows the new `DVI-I-1` output with the tablet's modes while a session is connected. Unload with `sudo rmmod evdi` when done.
 
 The patched module is required because stock evdi caps a 60 Hz output at ~50 fps (ADR-0026). `packaging/evdi/README.md` explains what the patch changes, the scanout-buffer risk and how to remove it (ADR-0027). `just evdi-stock` builds the stock baseline if you need to compare. The daemon must use `libevdi` from the same build as the module.
+
+KWin 6.7+ also composites evdi with llvmpipe unless it is patched; `just kwin-patch` builds a KWin that pairs the display-only platform device with the internal GPU (ADR-0030, `packaging/kwin/README.md`).
 
 Two measurement notes for rate debugging (`docs/bench/2026-12-03-evdi-capture-rate.md` has the full numbers): the capture rate tracks the desktop workload (full-screen 60 fps content 62-65 fps, a spinning GL window 47-57, small terminal damage ~26 — KWin misses vblank deadlines on sporadic damage), and `evdi_rate`'s own output is not a valid proxy unless KWin has enabled it; measure inside a real `libretabd` session. To time the encoder alone (convert + encode, worst-case input), run `cargo run --release -p libretab-encode --features ffmpeg --example bench_encode`.
 
