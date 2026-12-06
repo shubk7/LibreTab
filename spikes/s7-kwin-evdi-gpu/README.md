@@ -54,6 +54,30 @@ The harness needs no DRM master and does not touch the running session. It is
 not a substitute for the end-to-end CPU measurement, but it proves that the
 patched selection logic picks a hardware device for the evdi-shaped device.
 
+## CPU measurement
+
+`run.sh` is the one-command form: it holds an evdi output with
+`evdi_capture`, waits for KWin to publish it, then calls `measure-cpu.sh`.
+`measure-cpu.sh` mirrors the laptop panel onto the evdi output, runs a
+full-screen animation (`spin.qml`) for 30 s and reports the average
+`kwin_wayland` CPU. It prints whether the running compositor started before or
+after the patched-libkwin override, so a stock and a patched run cannot be
+confused.
+
+```sh
+# with the patched evdi module loaded
+bash spikes/s7-kwin-evdi-gpu/run.sh 30
+
+# install the patched libkwin, restart the session, then repeat
+# (see packaging/kwin/README.md for the private-prefix override)
+bash spikes/s7-kwin-evdi-gpu/run.sh 30
+```
+
+The script enables the evdi output at 2000x1200@60, mirrors `eDP-1` onto it and
+disables it again when done. It does not need the LibreTab daemon or encoder:
+this measures the compositor's per-output cost, which is what the patch
+changes. The evdi commit cap (ADR-0026/0027) is a separate measurement.
+
 ## Result
 
 Measured on 2026-12-06 on the dev laptop (Intel RPL-S iGPU, NVIDIA RTX 4050,
@@ -76,15 +100,21 @@ render devices:
 chosen: Intel® Graphics path=/dev/dri/renderD128 internal=1 software=0
 ```
 
-The end-to-end CPU/cadence measurement still needs a session running the
-patched `kwin_wayland` with evdi. A second KWin cannot take DRM master on the
-same devices while the desktop session is running, so that measurement is a
-manual reboot/session-swap step. The expected effect is the removal of the
-llvmpipe compositing cost (~17% of one core at 2000x1200 in S1); the evdi
-commit cap itself is unchanged (ADR-0026/0027).
+CPU cost with the evdi output enabled, eDP-1 (1920x1200@165) mirrored onto
+DVI-I-1 (2000x1200@60), a full-screen colour animation for 30 s, two runs:
+
+| KWin | `kwin_wayland` CPU |
+|---|---|
+| stock 6.8.3 (llvmpipe) | 26.1%, 24.3% of one core |
+| patched (internal GPU) | pending the session restart |
+
+The stock number is higher than S1's ~17% because this workload drives a
+165 Hz source output as well as the 60 Hz evdi output; the patched run uses the
+same workload, so the difference is the llvmpipe cost. The evdi commit cap
+itself is unchanged (ADR-0026/0027).
 
 ## Recommendation
 
-Carry the patch (ADR-0030) and require it for the KWin path. Re-run the CPU
-measurement with the patched binary on the next session restart, then upstream
-the patch to KWin so it does not have to be rebased forever.
+Carry the patch (ADR-0030) and require it for the KWin path. The stock CPU
+baseline is recorded above; finish the patched row after a session restart,
+then upstream the patch to KWin so it does not have to be rebased forever.

@@ -57,6 +57,34 @@ The session's systemd unit starts `/usr/bin/kwin_wayland`. Either install the
 patched binary system-wide, or point a user unit override at the private copy.
 Do not run two KWin instances on the same DRM devices.
 
+Because the fix lives in `libkwin`, a lighter test swaps only that library and
+leaves the distribution `kwin_wayland` in place. Build `kwin_wayland` and
+`libkwin`, then point the loader at the private copy:
+
+```sh
+cmake --build build --target kwin_wayland
+mkdir -p "$HOME/.local/lib/libretab-kwin-patched"
+cp build/bin/libkwin.so.*.*.* "$HOME/.local/lib/libretab-kwin-patched/"
+ln -sf libkwin.so.6.8.3 "$HOME/.local/lib/libretab-kwin-patched/libkwin.so.6"
+ln -sf libkwin.so.6 "$HOME/.local/lib/libretab-kwin-patched/libkwin.so"
+mkdir -p "$HOME/.config/systemd/user/plasma-kwin_wayland.service.d"
+cat > "$HOME/.config/systemd/user/plasma-kwin_wayland.service.d/10-libretab-kwin-patch.conf" <<'EOF'
+[Service]
+Environment=LD_LIBRARY_PATH=%h/.local/lib/libretab-kwin-patched
+EOF
+systemctl --user daemon-reload
+```
+
+Restart the session (or `systemctl --user restart plasma-kwin_wayland`) and
+check that the compositor loaded the private library:
+
+```sh
+grep -o '/[^ ]*libkwin[^ ]*' "/proc/$(pgrep -x kwin_wayland)/maps" | head -1
+```
+
+Remove the drop-in and run `systemctl --user daemon-reload` to go back to the
+distribution KWin.
+
 ## Verify
 
 With evdi loaded, KWin should no longer log
