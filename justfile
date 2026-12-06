@@ -119,7 +119,11 @@ dist:
     @bash scripts/dist.sh
 
 # --- VM harness (see docs/TESTING.md, tier 2 and the VM setup runbook) -----------------
-# Contract: clean state every run, ONE JSON object on stdout, logs under target/vm-logs/.
+# Contract: clean state every run, ONE JSON object on stdout, logs in $LIBRETAB_VM_DIR.
+
+# Install a VM base image (slow; Windows needs the ISO in scripts/vm/local.env)
+vm-setup vm *args:
+    @bash scripts/vm/setup.sh {{ vm }} {{ args }}
 
 # List VMs and their base images
 vm-list:
