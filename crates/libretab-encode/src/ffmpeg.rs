@@ -39,7 +39,7 @@ pub struct FfmpegEncoder {
     /// [`frame::Video::new`]; conversion writes into it via the scratch
     /// planes below.
     converted: frame::Video,
-    /// Scratch planes the BGRA conversion fills directly. ffmpeg's frame
+    /// Scratch planes the BGRA/RGBA conversion fills directly. ffmpeg's frame
     /// cannot take three simultaneous mutable plane borrows, and the encoder
     /// crate forbids `unsafe`, so the conversion targets these and each plane
     /// is then copied in with one `copy_from_slice`. The strides match
@@ -173,8 +173,8 @@ impl FfmpegEncoder {
         Ok(())
     }
 
-    /// Convert the frame's BGRA pixels into YUV420P and move them into the
-    /// reused ffmpeg frame.
+    /// Convert the frame's BGRA/RGBA pixels into YUV420P and move them into
+    /// the reused ffmpeg frame.
     fn convert(&mut self, source: &RawFrame<'_>) {
         let strides = convert::YuvStrides {
             y: self.converted.stride(0),
@@ -187,7 +187,10 @@ impl FfmpegEncoder {
                 cb: &mut self.cb_plane,
                 cr: &mut self.cr_plane,
             };
-            convert::bgra_to_yuv420(source, &mut planes, strides);
+            match source.format {
+                PixelFormat::Bgra8 => convert::bgra_to_yuv420(source, &mut planes, strides),
+                PixelFormat::Rgba8 => convert::rgba_to_yuv420(source, &mut planes, strides),
+            }
         }
         // The scratch planes were sized from `data_mut` at open, so every
         // copy here is exact.
@@ -246,7 +249,7 @@ impl Encoder for FfmpegEncoder {
         if self.flushed {
             return Err(EncodeError::Flushed);
         }
-        frame.validate(self.config.width, self.config.height, PixelFormat::Bgra8)?;
+        frame.validate(self.config.width, self.config.height, frame.format)?;
 
         self.convert(frame);
         self.send_converted(frame.pts_us, frame.force_keyframe, out)

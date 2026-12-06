@@ -1,6 +1,6 @@
 //! Video encoding for LibreTab.
 //!
-//! The host captures a display frame as BGRA pixels and hands it to an
+//! The host captures a display frame as BGRA or RGBA pixels and hands it to an
 //! [`Encoder`], which produces zero or more [`EncodedPacket`]s. Encoders are
 //! synchronous and stateful: hardware encoders can hold frames back, so callers
 //! must always drain the packets returned by a call and call

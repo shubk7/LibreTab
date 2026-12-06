@@ -1,8 +1,10 @@
-//! BGRA to planar 4:2:0 conversion.
+//! BGRA/RGBA to planar 4:2:0 conversion.
 //!
-//! Capture backends hand us 32-bit BGRA and H.264 wants 4:2:0 YUV. Doing this
-//! in Rust instead of swscale keeps the encoder `Send` (swscale's context is
-//! not) and avoids an extra frame copy on the hot path.
+//! Capture backends hand us 32-bit pixels in one of two byte orders: BGRA
+//! (XRGB8888/ARGB8888) or RGBA (XBGR8888/ABGR8888). Both evdi and the GPU
+//! compositor can choose either, so both are converted here. H.264 wants 4:2:0
+//! YUV. Doing this in Rust instead of swscale keeps the encoder `Send`
+//! (swscale's context is not) and avoids an extra frame copy on the hot path.
 //!
 //! The matrix is BT.709 with limited (video) range, which is what desktop
 //! content should be tagged as. Integer coefficients are the standard
@@ -50,6 +52,28 @@ pub(crate) fn bgra_to_yuv420(
     planes: &mut YuvPlanes<'_>,
     strides: YuvStrides,
 ) {
+    to_yuv420::<false>(source, planes, strides);
+}
+
+/// Convert an RGBA [`RawFrame`](crate::RawFrame) into the planar 4:2:0 planes.
+///
+/// Same geometry contract as [`bgra_to_yuv420`]; only the red and blue byte
+/// offsets differ.
+pub(crate) fn rgba_to_yuv420(
+    source: &crate::RawFrame<'_>,
+    planes: &mut YuvPlanes<'_>,
+    strides: YuvStrides,
+) {
+    to_yuv420::<true>(source, planes, strides);
+}
+
+/// `RGBA` is a compile-time switch so the two byte orders share one loop
+/// without a per-pixel branch.
+fn to_yuv420<const RGBA: bool>(
+    source: &crate::RawFrame<'_>,
+    planes: &mut YuvPlanes<'_>,
+    strides: YuvStrides,
+) {
     let width = source.width as usize;
     let height = source.height as usize;
     debug_assert!(width.is_multiple_of(2) && height.is_multiple_of(2));
@@ -69,7 +93,7 @@ pub(crate) fn bgra_to_yuv420(
         let top = &source.data[row * stride..row * stride + width * 4];
         let bottom = &source.data[(row + 1) * stride..(row + 1) * stride + width * 4];
         let (y_top, y_bottom) = y_pair.split_at_mut(strides.y);
-        convert_row_pair(
+        convert_row_pair::<RGBA>(
             top,
             bottom,
             &mut y_top[..width],
@@ -83,7 +107,7 @@ pub(crate) fn bgra_to_yuv420(
 /// Convert one row pair: two source rows produce two luma rows and one chroma
 /// row of averaged samples. The slices hold exactly the real pixels: `y_top`
 /// and `y_bottom` are `width` samples, `cb` and `cr` are `width / 2`.
-fn convert_row_pair(
+fn convert_row_pair<const RGBA: bool>(
     top: &[u8],
     bottom: &[u8],
     y_top: &mut [u8],
@@ -93,10 +117,10 @@ fn convert_row_pair(
 ) {
     for (x, (out_cb, out_cr)) in cb.iter_mut().zip(cr.iter_mut()).enumerate() {
         let left = x * 8;
-        let (r0, g0, b0) = pixel(top, left);
-        let (r1, g1, b1) = pixel(top, left + 4);
-        let (r2, g2, b2) = pixel(bottom, left);
-        let (r3, g3, b3) = pixel(bottom, left + 4);
+        let (r0, g0, b0) = pixel::<RGBA>(top, left);
+        let (r1, g1, b1) = pixel::<RGBA>(top, left + 4);
+        let (r2, g2, b2) = pixel::<RGBA>(bottom, left);
+        let (r3, g3, b3) = pixel::<RGBA>(bottom, left + 4);
         y_top[x * 2] = luma_of(r0, g0, b0);
         y_top[x * 2 + 1] = luma_of(r1, g1, b1);
         y_bottom[x * 2] = luma_of(r2, g2, b2);
@@ -111,10 +135,14 @@ fn convert_row_pair(
     }
 }
 
-/// Read one BGRA pixel at `byte` offset, returning `(r, g, b)`.
+/// Read one 32-bit pixel at `byte` offset, returning `(r, g, b)`.
 #[inline]
-fn pixel(row: &[u8], byte: usize) -> (u8, u8, u8) {
-    (row[byte + 2], row[byte + 1], row[byte])
+fn pixel<const RGBA: bool>(row: &[u8], byte: usize) -> (u8, u8, u8) {
+    if RGBA {
+        (row[byte], row[byte + 1], row[byte + 2])
+    } else {
+        (row[byte + 2], row[byte + 1], row[byte])
+    }
 }
 
 #[inline]
@@ -148,23 +176,26 @@ mod tests {
         let mut y = vec![0u8; width * height];
         let mut cb = vec![0u8; width / 2 * (height / 2)];
         let mut cr = vec![0u8; width / 2 * (height / 2)];
-        bgra_to_yuv420(
-            source,
-            &mut YuvPlanes {
+        {
+            let mut planes = YuvPlanes {
                 y: &mut y,
                 cb: &mut cb,
                 cr: &mut cr,
-            },
-            YuvStrides {
+            };
+            let strides = YuvStrides {
                 y: width,
                 cb: width / 2,
                 cr: width / 2,
-            },
-        );
+            };
+            match source.format {
+                PixelFormat::Bgra8 => bgra_to_yuv420(source, &mut planes, strides),
+                PixelFormat::Rgba8 => rgba_to_yuv420(source, &mut planes, strides),
+            }
+        }
         (y, cb, cr)
     }
 
-    /// Build a BGRA frame from a per-pixel colour function.
+    /// Build a BGRA frame from raw pixels.
     fn frame<'a>(pixels: &'a [u8], width: u32, height: u32, stride: usize) -> RawFrame<'a> {
         RawFrame {
             width,
@@ -177,12 +208,49 @@ mod tests {
         }
     }
 
+    /// Build an RGBA frame from raw pixels.
+    fn rgba_frame<'a>(pixels: &'a [u8], width: u32, height: u32, stride: usize) -> RawFrame<'a> {
+        RawFrame {
+            format: PixelFormat::Rgba8,
+            ..frame(pixels, width, height, stride)
+        }
+    }
+
     fn solid(width: u32, height: u32, b: u8, g: u8, r: u8) -> Vec<u8> {
         let mut data = Vec::new();
         for _ in 0..width * height {
             data.extend_from_slice(&[b, g, r, 255]);
         }
         data
+    }
+
+    fn solid_rgba(width: u32, height: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
+        let mut data = Vec::new();
+        for _ in 0..width * height {
+            data.extend_from_slice(&[r, g, b, 255]);
+        }
+        data
+    }
+
+    #[test]
+    fn rgba_matches_bgra_after_channel_swap() {
+        let bgra = solid(4, 4, 10, 20, 30);
+        let rgba: Vec<u8> = bgra
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        assert_eq!(
+            convert(&frame(&bgra, 4, 4, 16)),
+            convert(&rgba_frame(&rgba, 4, 4, 16))
+        );
+    }
+
+    #[test]
+    fn rgba_primary_colours_land_in_the_expected_chroma_quadrants() {
+        let red = solid_rgba(4, 4, 255, 0, 0);
+        let (_, cb, cr) = convert(&rgba_frame(&red, 4, 4, 16));
+        assert!(cb[0] < 128, "red is below neutral Cb, got {}", cb[0]);
+        assert!(cr[0] > 200, "red is far above neutral Cr, got {}", cr[0]);
     }
 
     #[test]

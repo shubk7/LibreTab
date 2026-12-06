@@ -41,7 +41,7 @@ The Noise handshake runs with a read/write timeout on the ADB socket; the timeou
 
 `DisplayKind` picks the backend per daemon run: `FakeDisplay` (default, headless) or `EvdiBackend` (a real virtual monitor on Linux). Both sit behind the same `DisplayBackend` trait and `DisplayPipeline`, so the daemon integration test exercises the production path (ADB, Noise, FFmpeg H.264, dirty-rect skipping, bounded queue, IPC, trust store) without a kernel module.
 
-`EvdiBackend` (`libretab-display/src/evdi.rs`) dlopens `libevdi.so.1` rather than linking it, so evdi is a runtime dependency, not a build one. Each output owns one evdi node, one registered BGRA buffer and a small event state machine: poll the DRM fd, apply mode changes, and keep an `evdi_request_update` outstanding (B-002). Mode changes arrive on the next grabbed frame, which is what makes `DisplayPipeline` recreate the encoder and send `SetMode`.
+`EvdiBackend` (`libretab-display/src/evdi.rs`) dlopens `libevdi.so.1` rather than linking it, so evdi is a runtime dependency, not a build one. Each output owns one evdi node, one registered 32-bit buffer (BGRA or RGBA, whichever the compositor's render device picks, B-018) and a small event state machine: poll the DRM fd, apply mode changes, and keep an `evdi_request_update` outstanding (B-002). Mode changes arrive on the next grabbed frame, which is what makes `DisplayPipeline` recreate the encoder and send `SetMode`.
 
 ## Components
 
@@ -74,9 +74,9 @@ trait DisplayBackend {
 - Windows: IddCx driver, accessed via IOCTLs and shared D3D11 textures.
 
 ### Encode (`libretab-encode`)
-`Encoder` trait with an FFmpeg backend (ADR-0021). The trait takes a borrowed BGRA frame (stride-aware, no copy), writes zero or more `EncodedPacket`s into a caller-owned `Vec`, and has an explicit `flush`. It is `Send`, so the encoder can live on the writer thread.
+`Encoder` trait with an FFmpeg backend (ADR-0021). The trait takes a borrowed BGRA or RGBA frame (stride-aware, no copy), writes zero or more `EncodedPacket`s into a caller-owned `Vec`, and has an explicit `flush`. It is `Send`, so the encoder can live on the writer thread.
 
-v0 converts BGRA to limited-range BT.709 4:2:0 YUV in Rust (not swscale), then encodes H.264 with `h264_nvenc` or `libx264`, no B-frames, CBR and on-demand IDR. The FFmpeg backend is behind the `ffmpeg` feature so a protocol-only build needs no FFmpeg headers. VAAPI needs hardware frames (`ffmpeg-next` does not expose them yet), and AMF/QSV are untested, so Linux falls back to libx264 until that is built. Direct NVENC/VAAPI backends may follow where profiling justifies it. Encode only when dirty rects say something changed.
+v0 converts BGRA or RGBA to limited-range BT.709 4:2:0 YUV in Rust (not swscale), then encodes H.264 with `h264_nvenc` or `libx264`, no B-frames, CBR and on-demand IDR. The FFmpeg backend is behind the `ffmpeg` feature so a protocol-only build needs no FFmpeg headers. VAAPI needs hardware frames (`ffmpeg-next` does not expose them yet), and AMF/QSV are untested, so Linux falls back to libx264 until that is built. Direct NVENC/VAAPI backends may follow where profiling justifies it. Encode only when dirty rects say something changed.
 
 ### Input (`libretab-input`)
 - Linux: uinput virtual touch and tablet devices (pressure, tilt, tool buttons), mapped to the virtual output (KWin first).

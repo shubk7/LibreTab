@@ -11,6 +11,13 @@ pub enum PixelFormat {
     /// This is the byte order of XRGB8888/ARGB8888 on little-endian machines,
     /// which is what evdi and the Windows D3D11 readback path produce.
     Bgra8,
+    /// 32-bit RGBA, 8 bits per channel, alpha ignored.
+    ///
+    /// This is the byte order of XBGR8888/ABGR8888 on little-endian machines.
+    /// evdi's primary plane supports these too, and a GPU-backed compositor
+    /// can pick them instead of XRGB8888/ARGB8888: KWin does when it renders
+    /// the evdi output on an Intel GPU (B-018).
+    Rgba8,
 }
 
 impl PixelFormat {
@@ -18,7 +25,7 @@ impl PixelFormat {
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            Self::Bgra8 => 4,
+            Self::Bgra8 | Self::Rgba8 => 4,
         }
     }
 }
@@ -130,6 +137,22 @@ mod tests {
         frame(&data, 16)
             .validate(4, 2, PixelFormat::Bgra8)
             .expect("valid");
+    }
+
+    #[test]
+    fn accepts_an_rgba_frame() {
+        let data = vec![0u8; 4 * 4 * 2];
+        let raw = RawFrame {
+            width: 4,
+            height: 2,
+            format: PixelFormat::Rgba8,
+            stride: 16,
+            data: &data,
+            pts_us: 0,
+            force_keyframe: false,
+        };
+        raw.validate(4, 2, PixelFormat::Rgba8).expect("valid");
+        assert_eq!(PixelFormat::Rgba8.bytes_per_pixel(), 4);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! evdi (the Extensible Virtual Display Interface) is an out-of-tree kernel
 //! module plus a small LGPL library. The module creates extra `cardN` DRM
 //! nodes; this backend opens one, connects it with the tablet's EDID (see
-//! [`build_edid`]), and then receives the composited desktop as BGRA frames
+//! [`build_edid`]), and then receives the composited desktop as BGRA or RGBA
 //! with dirty rectangles.
 //!
 //! Two behaviours the spike (`spikes/s1-evdi/`) established and this
@@ -51,10 +51,14 @@ const MAX_DIRTS: usize = 16;
 /// Number of `/dev/dri/cardN` indexes evdi tracks (`EVDI_USAGE_LEN`).
 const EVDI_USAGE_LEN: usize = 64;
 
-/// DRM fourcc for `DRM_FORMAT_ARGB8888` and `DRM_FORMAT_XRGB8888`, the two
-/// 32-bit BGRA-byte-order formats evdi hands out on little-endian machines.
+/// DRM fourccs evdi's primary plane accepts. `AR24`/`XR24` are ARGB/XRGB8888,
+/// i.e. BGRA byte order; `AB24`/`XB24` are ABGR/XBGR8888, i.e. RGBA byte order.
+/// A compositor may choose either pair depending on its render device (KWin
+/// picks ABGR when it renders evdi on an Intel GPU), so both are supported.
 const FOURCC_AR24: u32 = 0x34325241; // 'A' 'R' '2' '4'
 const FOURCC_XR24: u32 = 0x34325258; // 'X' 'R' '2' '4'
+const FOURCC_AB24: u32 = 0x34324241; // 'A' 'B' '2' '4'
+const FOURCC_XB24: u32 = 0x34324258; // 'X' 'B' '2' '4'
 
 mod ffi {
     use core::ffi::{c_char, c_int, c_uint, c_void};
@@ -444,6 +448,9 @@ struct EvdiOutput {
     /// Mode as last reported by the kernel; `None` until the compositor
     /// enables the output.
     mode: Option<DisplayMode>,
+    /// Pixel layout of the capture buffer for the current mode. evdi can
+    /// report either BGRA or RGBA depending on what the compositor rendered.
+    format: PixelFormat,
     events: Events,
     gate: UpdateGate,
     raw_rects: [ffi::evdi_rect; MAX_DIRTS],
@@ -463,7 +470,7 @@ impl std::fmt::Debug for EvdiOutput {
 }
 
 impl EvdiOutput {
-    fn mode_from_raw(raw: &ffi::evdi_mode) -> Result<DisplayMode, DisplayError> {
+    fn mode_from_raw(raw: &ffi::evdi_mode) -> Result<(DisplayMode, PixelFormat), DisplayError> {
         if raw.width <= 0 || raw.height <= 0 {
             return Err(DisplayError::Backend(format!(
                 "evdi reported an invalid mode {width}x{height}",
@@ -471,15 +478,23 @@ impl EvdiOutput {
                 height = raw.height
             )));
         }
-        if raw.bits_per_pixel != 32
-            || (raw.pixel_format != FOURCC_AR24 && raw.pixel_format != FOURCC_XR24)
-        {
+        if raw.bits_per_pixel != 32 {
             return Err(DisplayError::Backend(format!(
                 "evdi reported pixel format 0x{:08x} ({} bpp), but this \
-                 backend only handles BGRA8 (AR24/XR24 at 32 bpp)",
+                 backend only handles 32-bit BGRA/RGBA (AR24/XR24/AB24/XB24)",
                 raw.pixel_format, raw.bits_per_pixel
             )));
         }
+        let format = match raw.pixel_format {
+            FOURCC_AR24 | FOURCC_XR24 => PixelFormat::Bgra8,
+            FOURCC_AB24 | FOURCC_XB24 => PixelFormat::Rgba8,
+            other => {
+                return Err(DisplayError::Backend(format!(
+                    "evdi reported unsupported pixel format 0x{other:08x} \
+                     (32 bpp); expected AR24/XR24 (BGRA) or AB24/XB24 (RGBA)"
+                )));
+            }
+        };
         let Some(refresh_mhz) = u32::try_from(raw.refresh_rate)
             .ok()
             .and_then(|hz| hz.checked_mul(1_000))
@@ -489,11 +504,14 @@ impl EvdiOutput {
                 raw.refresh_rate
             )));
         };
-        Ok(DisplayMode {
-            width: raw.width as u16,
-            height: raw.height as u16,
-            refresh_mhz,
-        })
+        Ok((
+            DisplayMode {
+                width: raw.width as u16,
+                height: raw.height as u16,
+                refresh_mhz,
+            },
+            format,
+        ))
     }
 
     /// (Re)allocate and register the capture buffer for `mode`.
@@ -583,9 +601,10 @@ impl EvdiOutput {
         loop {
             // Apply a mode the kernel announced since the last iteration.
             if let Some(raw) = self.events.mode.take() {
-                let mode = Self::mode_from_raw(&raw)?;
-                tracing::info!(?mode, "evdi compositor switched mode");
+                let (mode, format) = Self::mode_from_raw(&raw)?;
+                tracing::info!(?mode, ?format, "evdi compositor switched mode");
                 self.mode = Some(mode);
+                self.format = format;
                 self.resize_buffer(mode);
             }
 
@@ -608,7 +627,7 @@ impl EvdiOutput {
                 let stride = usize::from(mode.width) * 4;
                 return Ok(Some(CapturedFrame {
                     mode,
-                    format: PixelFormat::Bgra8,
+                    format: self.format,
                     stride,
                     data: &self.buffer[..stride * usize::from(mode.height)],
                     pts_us: u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX),
@@ -794,6 +813,7 @@ impl DisplayBackend for EvdiBackend {
             buffer: Vec::new(),
             buffer_registered: false,
             mode: None,
+            format: PixelFormat::Bgra8,
             events: Events::default(),
             gate: UpdateGate::default(),
             raw_rects: [ffi::evdi_rect {
@@ -932,14 +952,16 @@ mod tests {
             bits_per_pixel: 32,
             pixel_format: FOURCC_AR24,
         };
+        let (mode, format) = EvdiOutput::mode_from_raw(&raw).expect("valid mode");
         assert_eq!(
-            EvdiOutput::mode_from_raw(&raw).expect("valid mode"),
+            mode,
             DisplayMode {
                 width: 2000,
                 height: 1200,
                 refresh_mhz: 60_000
             }
         );
+        assert_eq!(format, PixelFormat::Bgra8);
 
         let odd = ffi::evdi_mode {
             width: 1920,
@@ -948,14 +970,39 @@ mod tests {
             bits_per_pixel: 32,
             pixel_format: FOURCC_XR24,
         };
+        let (mode, format) = EvdiOutput::mode_from_raw(&odd).expect("XR24 is also BGRA");
         assert_eq!(
-            EvdiOutput::mode_from_raw(&odd).expect("XR24 is also BGRA"),
+            mode,
             DisplayMode {
                 width: 1920,
                 height: 1080,
                 refresh_mhz: 144_000
             }
         );
+        assert_eq!(format, PixelFormat::Bgra8);
+    }
+
+    #[test]
+    fn parses_rgba_kernel_modes() {
+        for pixel_format in [FOURCC_AB24, FOURCC_XB24] {
+            let raw = ffi::evdi_mode {
+                width: 2000,
+                height: 1200,
+                refresh_rate: 60,
+                bits_per_pixel: 32,
+                pixel_format,
+            };
+            let (mode, format) = EvdiOutput::mode_from_raw(&raw).expect("AB24/XB24 are RGBA");
+            assert_eq!(
+                mode,
+                DisplayMode {
+                    width: 2000,
+                    height: 1200,
+                    refresh_mhz: 60_000
+                }
+            );
+            assert_eq!(format, PixelFormat::Rgba8, "fourcc 0x{pixel_format:08x}");
+        }
     }
 
     #[test]
@@ -968,7 +1015,7 @@ mod tests {
             pixel_format: 0x36314752, // RG16
         };
         let err = EvdiOutput::mode_from_raw(&raw).expect_err("16 bpp is unsupported");
-        assert!(err.to_string().contains("BGRA8"), "{err}");
+        assert!(err.to_string().contains("32-bit"), "{err}");
     }
 
     #[test]

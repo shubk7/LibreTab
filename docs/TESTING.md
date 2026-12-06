@@ -40,7 +40,7 @@ Timeouts are the caller's responsibility: `pair`/`reconnect` block on the transp
 
 ### Encoder tests
 
-`libretab-encode` has two groups. Always (`just test`): configuration validation, frame geometry/stride checks, and the BGRA to limited-range BT.709 4:2:0 converter (black/white levels, neutral chroma, primary-colour quadrants, padded source and destination strides). With `--features ffmpeg` (`just test-encode`, and CI): libx264 encode tests check that the first packet is an IDR carrying SPS and PPS in-band, a forced keyframe appears at the requested timestamp, `flush` is idempotent, and a frame with the wrong geometry is rejected. The NVENC test is ignored by default; run it on hardware with `cargo test -p libretab-encode --features ffmpeg nvenc -- --ignored`. Nothing decodes the output yet, so a bitstream that H.264 accepts but Android rejects would not be caught here.
+`libretab-encode` has two groups. Always (`just test`): configuration validation, frame geometry/stride checks, and the BGRA/RGBA to limited-range BT.709 4:2:0 converter (black/white levels, neutral chroma, primary-colour quadrants, padded source and destination strides). With `--features ffmpeg` (`just test-encode`, and CI): libx264 encode tests check that the first packet is an IDR carrying SPS and PPS in-band, a forced keyframe appears at the requested timestamp, `flush` is idempotent, and a frame with the wrong geometry is rejected. The NVENC test is ignored by default; run it on hardware with `cargo test -p libretab-encode --features ffmpeg nvenc -- --ignored`. Nothing decodes the output yet, so a bitstream that H.264 accepts but Android rejects would not be caught here.
 
 ### Display tests
 

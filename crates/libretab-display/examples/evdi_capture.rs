@@ -13,7 +13,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use libretab_display::{DisplayBackend, EvdiBackend};
+use libretab_display::{DisplayBackend, EvdiBackend, PixelFormat};
 use libretab_proto::messages::DisplayMode;
 
 fn main() -> ExitCode {
@@ -52,6 +52,7 @@ fn main() -> ExitCode {
     let mut frames = 0u64;
     let mut dirty_pixels = 0u64;
     let mut wrote_ppm = false;
+    let mut last_report = Duration::ZERO;
 
     while Instant::now() < deadline {
         let frame = match backend.next_frame(id, Duration::from_millis(500)) {
@@ -69,6 +70,23 @@ fn main() -> ExitCode {
             .iter()
             .map(|rect| u64::from(rect.width) * u64::from(rect.height))
             .sum::<u64>();
+
+        if frames == 1 {
+            // Recording the format makes it visible which byte order the
+            // compositor handed us (BGRA on llvmpipe, RGBA on Intel).
+            println!(
+                "evdi: first frame {}x{} {:?}, stride {}",
+                frame.mode.width, frame.mode.height, frame.format, frame.stride
+            );
+        }
+
+        // A heartbeat, so a caller that kills us mid-stream can still tell
+        // from the log that frames were arriving during its measurement.
+        let elapsed = started.elapsed();
+        if elapsed >= last_report + Duration::from_secs(2) {
+            last_report = elapsed;
+            println!("evdi: {:>3}s {frames} frames so far", elapsed.as_secs());
+        }
 
         if let (Some(path), false) = (ppm_path, wrote_ppm) {
             if let Err(err) = write_ppm(path, &frame) {
@@ -140,8 +158,19 @@ fn write_ppm(path: &str, frame: &libretab_display::CapturedFrame<'_>) -> std::io
         .take(usize::from(frame.mode.height))
     {
         for pixel in row[..usize::from(frame.mode.width) * 4].chunks_exact(4) {
-            // evdi gives us BGRA; PPM wants RGB.
-            file.write_all(&[pixel[2], pixel[1], pixel[0]])?;
+            // evdi is BGRA or RGBA depending on the compositor's render device;
+            // PPM wants RGB.
+            let (r, g, b) = match frame.format {
+                PixelFormat::Bgra8 => (pixel[2], pixel[1], pixel[0]),
+                PixelFormat::Rgba8 => (pixel[0], pixel[1], pixel[2]),
+                other => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("unsupported pixel format {other:?}"),
+                    ));
+                }
+            };
+            file.write_all(&[r, g, b])?;
         }
     }
     Ok(())
