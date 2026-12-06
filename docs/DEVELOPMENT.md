@@ -46,7 +46,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just sim` | Integration tests against the simulated tablet |
 | `just evdi-test` | Tier 2: create an evdi output and capture frames on the real desktop (needs the module loaded; not part of CI) |
 | `just evdi-rate` | Tier 3: measure the compositor's commit cadence on an evdi output (release build; needs the module loaded and a mirrored/moving desktop) |
-| `just evdi-patch` | Build the pageflip-at-commit evdi module and libevdi from the vendored patch (opt-in; loading it needs root) |
+| `just evdi-patch` | Build the required pageflip-at-commit evdi module and libevdi from the vendored patch (loading it needs root) |
 | `just evdi-stock` | Build unmodified stock evdi + libevdi into `target/evdi-stock`, the baseline for capture-rate comparisons |
 | `just android-rust` | Build `liblibretab_android.so` and generate the UniFFI Kotlin bindings (extra ABIs as arguments, e.g. `just android-rust arm64-v8a x86_64`) |
 | `just android` | Build the Android debug APK (runs `android-rust` first) |
@@ -150,13 +150,14 @@ not make a low-fps source smoother or reduce glass-to-glass latency.
 `EvdiBackend` loads `libevdi.so.1` with `dlopen`, so nothing needs to be installed at build time and CI stays green. To test against the real desktop:
 
 ```
-# Build stock evdi v1.15.1 (clang-built CachyOS kernel; see spikes/s1-evdi/README.md).
-# `just evdi-patch` builds the pageflip-at-commit variant instead (ADR-0027).
-just evdi-stock
-sudo insmod target/evdi-stock/module/evdi.ko initial_device_count=1
+# Build the required patched evdi v1.15.1 (clang-built CachyOS kernel; see
+# packaging/evdi/README.md and ADR-0027). `just evdi-stock` builds the
+# unmodified baseline for measurements.
+just evdi-patch
+sudo insmod target/evdi-patched/module/evdi.ko initial_device_count=1
 
 # Tell dlopen where the library is, then run the backend or the daemon.
-export LD_LIBRARY_PATH=$PWD/target/evdi-stock/library
+export LD_LIBRARY_PATH=$PWD/target/evdi-patched/library
 just evdi-test
 cargo run -p libretab-display --example evdi_capture -- 10 /tmp/frame.ppm
 just evdi-rate 15 2000x1200@60        # release build; prints the commit cadence
@@ -167,15 +168,7 @@ just daemon -- --display evdi
 
 `kscreen-doctor -o` shows the new `DVI-I-1` output with the tablet's modes while a session is connected. Unload with `sudo rmmod evdi` when done.
 
-Stock evdi caps a 60 Hz output at ~50 fps (ADR-0026). To reach 60 fps, build the vendored pageflip-at-commit patch instead:
-
-```
-just evdi-patch
-sudo insmod target/evdi-patched/module/evdi.ko initial_device_count=1
-export LD_LIBRARY_PATH=$PWD/target/evdi-patched/library
-```
-
-`packaging/evdi/README.md` explains what the patch changes, the scanout-buffer risk and how to remove it (ADR-0027). The daemon must use `libevdi` from the same build as the module.
+The patched module is required because stock evdi caps a 60 Hz output at ~50 fps (ADR-0026). `packaging/evdi/README.md` explains what the patch changes, the scanout-buffer risk and how to remove it (ADR-0027). `just evdi-stock` builds the stock baseline if you need to compare. The daemon must use `libevdi` from the same build as the module.
 
 Two measurement notes for rate debugging (`docs/bench/2026-12-03-evdi-capture-rate.md` has the full numbers): the capture rate tracks the desktop workload (full-screen 60 fps content 62-65 fps, a spinning GL window 47-57, small terminal damage ~26 — KWin misses vblank deadlines on sporadic damage), and `evdi_rate`'s own output is not a valid proxy unless KWin has enabled it; measure inside a real `libretabd` session. To time the encoder alone (convert + encode, worst-case input), run `cargo run --release -p libretab-encode --features ffmpeg --example bench_encode`.
 
@@ -278,4 +271,4 @@ Environment problems that are not product bugs go here (symptom, cause, fix).
 - **CI Android job: `Plugin [id: 'org.jetbrains.kotlin.plugin.compose'] was not found` while every other job passes.** Seen three times on 2026-12-03 from the same runner pool, while the plugin resolved from a fresh Gradle home on the dev machine. Maven Central rate-limits GitHub-hosted runner addresses with 403/429, which Gradle reports as a missing artifact. The Android build now asks Google's official Maven Central mirror first and caches Gradle in CI; if it still happens, re-run the failed jobs (`gh run rerun <id> --failed`) and check `--info` output for the HTTP status before changing versions.
 - **`sudo rmmod evdi` fails with `Module evdi is in use` after a measurement, even though the virtual output is gone.** Seen on 2026-12-03: Xwayland had `/dev/dri/card2` open because it enumerates every DRM card, so the module refcount stayed at 4. The output itself is gone and the desktop is unaffected; leave the module loaded until the next logout/reboot, or stop the Xwayland session. Do not use `rmmod -f`.
 - **Killing Xwayland does not release the card for an in-session module swap.** Also seen on 2026-12-03: `pkill -x Xwayland` freed the card for well under a second — KWin respawned Xwayland within ~200 ms and it re-opened `/dev/dri/card2` before an `rmmod` could run, even from a single privileged `sudo bash -c 'pkill …; rmmod …'`. Plan module changes for the moment after a boot (load the wanted module before the first session); swapping later needs a logout/reboot.
-- **`insmod: ERROR: could not insert module …: Invalid module format` after a system update.** Seen on 2026-12-04: the rolling update shipped kernel 7.3.7-2 while the evdi modules under `target/` were built the day before against 7.3.6-3, and a module only loads into the kernel release it was built for. Rebuild both variants (`just evdi-patch`, `just evdi-stock`) after every kernel update and before loading; the build script compares the built vermagic with `uname -r` and warns about a mismatch. Note the reboot subtlety: updating the kernel but staying on the old one makes a fresh build target the *new* headers, so it will not load until you reboot either.
+- **`insmod: ERROR: could not insert module …: Invalid module format` after a system update.** Seen on 2026-12-04: the rolling update shipped kernel 7.3.7-2 while the evdi modules under `target/` were built the day before against 7.3.6-3, and a module only loads into the kernel release it was built for. Rebuild the patched module (and the stock baseline if you use it) after every kernel update and before loading; the build script compares the built vermagic with `uname -r` and warns about a mismatch. Note the reboot subtlety: updating the kernel but staying on the old one makes a fresh build target the *new* headers, so it will not load until you reboot either.

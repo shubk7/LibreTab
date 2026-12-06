@@ -135,11 +135,10 @@ Keep ADR-0003 (evdi behind `DisplayBackend`): it works on the target desktop,
 publishes the tablet's modes and costs ~30% of one core at 2000x1200 before
 encoding, which is acceptable on this hardware. Record two consequences:
 
-1. On KDE Wayland the output is composited by llvmpipe, so the compositor cost
-   is real. Keep a KWin-native virtual-output backend (the portal/KWin virtual
-   monitor path) as a documented fallback if a KWin regression hits again
-   (6.7.0 crashed on exactly this path, KDE bug 521668) or if compositor CPU
-   becomes a problem.
+1. On KDE Wayland the output is composited by llvmpipe because evdi has no
+   render node, so the compositor cost is real. This is a KWin `GpuManager` bug
+   (KDE bug 521668 is the crash); the fix belongs in KWin (R-001), not in a
+   compositor-specific LibreTab backend.
 2. Packaging needs a way to create evdi nodes from the user-session daemon:
    either `options evdi initial_device_count=N` plus unused-node cleanup, or a
    udev rule / privileged helper for `/sys/devices/evdi/add`. Decide this in M2

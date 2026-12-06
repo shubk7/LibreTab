@@ -63,19 +63,18 @@ The encoder was never the limit: at 2000x1200 it takes ~7-9 ms in a release
 build, well inside a 16.7 ms frame. With the compositor offering at most ~50
 frames per second, no encoder change can raise the stream above that.
 
-This is a KWin/evdi property, not a LibreTab bug. KWin 6.8's screencast has a
-separately fixed limiter (KDE bug 524129, Plasma 6.8), but that code path does
-not add a synchronous copy to the compositor's commit and is the documented
-fallback in ADR-0003.
+This is a KWin/evdi property, not a LibreTab bug. KWin 6.7+ composites evdi
+outputs with llvmpipe because a platform DRM device has no render node. The
+fix belongs in KWin's `GpuManager` (R-001); LibreTab does not add a
+compositor-specific backend.
 
 ## Recommendation
 
 1. **Do not optimize the encoder for frame rate.** The host is capture-bound on
    evdi. Recorded in ADR-0026.
-2. Keep evdi as the extended-output path. For mirroring, a KWin screen-cast
-   backend (PipeWire, DMA-BUF, no evdi copy) is the way to reach the panel's
-   refresh rate and is the already documented fallback; it needs a portal
-   permission flow and belongs in a later milestone.
+2. Keep evdi as the only extended-output path. The compositor-side costs are
+   addressed by the required pageflip patch (ADR-0027) and by rendering evdi
+   on the primary GPU in KWin (R-001).
 3. A host-only higher-refresh virtual mode (the panel runs at 165 Hz natively)
    could make capture fresher, but a 60 Hz tablet still shows 60 fps, and the
    tablet currently advertises only 60 Hz modes. The pipeline now gates encoded
@@ -113,12 +112,12 @@ stream interval, using the capture timestamps. A 65 Hz capture yields exactly
 gate is required before the patch can ship: without it the host would send
 ~65 fps into a stream whose `StartDisplay` mode says 60 Hz.
 
-The patch is vendored in `packaging/evdi/` and built with `just evdi-patch`
-(ADR-0027). It stays opt-in: stock evdi keeps working at ~50 fps, and the
-README documents the scanout-buffer trade-off and the version pin. The
-no-patch alternative (a higher-refresh virtual mode plus the same gate) is not
-planned because KWin composites evdi with llvmpipe and the extra mode is
-user-visible.
+The patch is vendored in `packaging/evdi/`, built with `just evdi-patch`, and
+is the required module for a Linux host (ADR-0027). Stock evdi remains only as
+the baseline for these measurements; the README documents the scanout-buffer
+trade-off and the version pin. The no-patch alternative (a higher-refresh
+virtual mode plus the same gate) is not planned because KWin composites evdi
+with llvmpipe and the extra mode is user-visible.
 
 ## Reproduce
 

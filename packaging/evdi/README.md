@@ -1,7 +1,9 @@
-# Patched evdi: complete the pageflip at commit
+# Required evdi build: complete the pageflip at commit
 
 LibreTab's 60 Hz stream needs the compositor to commit at least 60 frames per
-second. Stock evdi caps a 60 Hz virtual output at ~50 fps on KWin because
+second. This patched module is the required Linux build; `just evdi-stock`
+builds unmodified evdi only as the measurement baseline. Stock evdi caps a
+60 Hz virtual output at ~50 fps on KWin because
 `evdi_painter_set_vblank()` defers the pageflip until the client's `grabpix`
 copy finishes. KWin schedules the next frame one vblank after the flip
 timestamp, so the copy (~2.5 ms) is added to every frame interval instead of

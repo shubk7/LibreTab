@@ -120,8 +120,9 @@ Keep `MediaCodec` + `SurfaceView`. Next steps, in order of expected win:
    synchronous evdi commit copy, not the llvmpipe compositing or the encoder;
    a 60 Hz virtual output settles at ~50 fps and a 165 Hz one at ~120 fps
    (ADR-0026, `docs/bench/2026-12-03-evdi-capture-rate.md`). The encoder
-   already fits in the interval, so a screen-cast capture path is the way to
-   the panel's refresh rate.
+   already fits in the interval; the pageflip-at-commit evdi patch (ADR-0027,
+   required) removes the copy from the interval and reaches 60 fps. KWin's
+   llvmpipe compositing is a separate KWin bug (R-001).
 4. Replace the photo method with a timestamp-based one before quoting a
    single number: the frame header already carries `pts_us`, so logging the
    host wall clock once per session and the tablet's display time per frame

@@ -3,7 +3,7 @@
 #
 # With --stock this builds the unmodified upstream module into
 # target/evdi-stock, the baseline for the capture-rate comparison in
-# docs/bench/2026-12-03-evdi-capture-rate.md. Without it, the pageflip-at-
+# docs/bench/2026-12-03-evdi-capture-rate.md. Without it, the required pageflip-at-
 # commit patch is applied and the build lands in target/evdi-patched; stock
 # evdi defers the pageflip until the client copies the framebuffer, which
 # adds the copy to every frame interval and caps a 60 Hz KWin output at

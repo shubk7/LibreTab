@@ -69,7 +69,7 @@ evdi-test:
 evdi-rate *args:
     cargo run --release -p libretab-display --example evdi_rate -- {{ args }}
 
-# Build the pageflip-at-commit evdi module + libevdi (opt-in, see packaging/evdi/README.md)
+# Build the required pageflip-at-commit evdi module + libevdi (see packaging/evdi/README.md)
 evdi-patch *args:
     @bash scripts/evdi/build-patched.sh {{ args }}
 
