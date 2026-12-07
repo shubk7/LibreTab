@@ -3,9 +3,10 @@
 #
 # Usage: toolchain.sh <vm>
 #
-# Installs Visual Studio 2022 Build Tools, the Windows 11 SDK and the matching
-# WDK inside `just vm-dev`'s overlay, so they survive between invocations and the
-# base image stays clean. Takes 30-60 minutes on first run.
+# Installs Visual Studio 2022 Build Tools (with the driver toolset and Spectre
+# runtime libraries), the Windows 11 SDK and the matching WDK inside
+# `just vm-dev`'s overlay, so they survive between invocations and the base
+# image stays clean. Takes 30-60 minutes on first run.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

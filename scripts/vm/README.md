@@ -24,7 +24,7 @@ State lives outside the repo, in `$LIBRETAB_VM_DIR` (default `/var/lib/libvirt/i
 | `setup.sh <vm>` | Unattended install, provisioning, then freeze the disk as the base image |
 | `freeze.sh <vm>` | Recovery: verify a kept setup VM, shut it down and freeze its disk |
 | `dev.sh <vm> [cmd]` | Boot or reuse a persistent dev overlay for driver work |
-| `toolchain.sh <vm>` | Install VS Build Tools + SDK + WDK in the dev VM |
+| `toolchain.sh <vm>` | Install VS Build Tools + driver toolset + SDK + WDK in the dev VM |
 | `test.sh <vm> <suite>` | Boot an overlay, wait for SSH, run the suite, collect diagnostics, print JSON, destroy everything |
 | `shell.sh <vm> <cmd...>` | Boot an overlay, run one command, print its output. `LIBRETAB_VM_KEEP=1` leaves the domain running |
 | `reset.sh <vm>` | Destroy any harness domains for the guest and delete its overlays (`--dev` also drops the dev disk) |

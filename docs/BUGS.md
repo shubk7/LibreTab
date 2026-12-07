@@ -54,8 +54,56 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-033 | fixed | testing (VM) | Windows 11 | libvirt's default topology was `sockets=4,cores=1`; Windows client uses one socket, so the guest had 1 usable CPU | this commit |
 | B-034 | fixed | build | all | `deny.toml` ignored RUSTSEC-2026-0620, which the newer snow/curve25519-dalek no longer triggers, so `cargo deny check` failed on the stale ignore | this commit |
 | B-035 | fixed | build | all | `serde_json` 1.0.154 is affected by RUSTSEC-2026-0649 (RawValue built from a `Map` skips JSON validation) | this commit |
+| B-036 | fixed | testing (VM) | Windows 11 | The SDK 26100.6901 bundle rejects `/features OptionId.WindowsSoftwareDevelopmentKit` with exit 1001, so the toolchain install aborted | this commit |
+| B-039 | fixed | testing (VM) | Windows 11 | The driver projects build with Spectre mitigation, but the Build Tools install had no Spectre runtime libraries, so the S4 build stopped with MSB8040 | this commit |
+| B-038 | fixed | testing (VM) | Windows 11 | The WDK installer does not register the `WindowsUserModeDriver10.0` MSBuild toolset for Visual Studio Build Tools, so a successful WDK install still failed the driver build with MSB8020 | this commit |
+| B-037 | fixed | testing (VM) | Windows 11 | The toolchain looked for `um\IddCx.h`, but the WDK installs it under `um\iddcx\<version>\`, so a successful WDK install was reported as missing | this commit |
 
 ## Entries
+
+### B-039: The driver toolset needs the Spectre runtime libraries
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the first S4 driver build after B-038: MSBuild selected `WindowsUserModeDriver10.0` and then stopped.
+- Symptom: `error MSB8040: Spectre-mitigated libraries are required for this project`.
+- Root cause: the IddCx sample's vcxproj sets `Driver_SpectreMitigation = Spectre`, and the Build Tools install only had the C++ workload, not the matching Spectre runtime libraries.
+- Fix: `scripts/vm/win11/toolchain.ps1` adds `Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre`, and only writes `C:\toolchain-done.txt` once `VC\Tools\MSVC\<version>\lib\spectre\x64` exists.
+- Regression test: `just vm-toolchain win11` then the S4 build completes; the toolchain output lists the toolset path.
+- Notes: keeping Spectre mitigation on is the right default for a driver; disabling it in the project would have hidden the missing dependency.
+
+### B-038: The WDK toolset is a Visual Studio component, not part of the kit
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the first S4 build in the dev VM: the WDK installer had reported success, but MSBuild could not find the driver toolset.
+- Symptom: `error MSB8020: The build tools for WindowsUserModeDriver10.0 (Platform Toolset = 'WindowsUserModeDriver10.0') cannot be found`.
+- Root cause: the WDK bundle installs the MSBuild toolset VSIX only when the "Windows Driver Kit" Visual Studio component is already present, and that component (`Microsoft.VisualStudio.Component.WDK`) is not offered by the Build Tools product. The bundle therefore installed the kit (headers, libraries, Inf2Cat) and silently skipped the toolset. Build Tools has its own component, `Component.Microsoft.Windows.DriverKit.BuildTools`, which registers `WindowsUserModeDriver10.0`.
+- Fix: `scripts/vm/win11/toolchain.ps1` adds that component to the initial Build Tools install and always checks for it afterwards, running the Visual Studio installer in `modify` mode when the toolset directory is still missing (existing or partial installs).
+- Regression test: `just vm-toolchain win11` reports `toolset=C:\BuildTools\MSBuild\Microsoft\VC\v170\Platforms\x64\PlatformToolsets\WindowsUserModeDriver10.0`, and the S4 build uses that toolset.
+- Notes: the WDK setup log shows `WDKVsixComponentRequired=1` and then skips the VSIX, which is the visible symptom of the same problem.
+
+### B-037: The WDK headers live in a versioned `iddcx` subdirectory
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the second `just vm-toolchain win11`: the WDK installer exited 0, but the script still reported `IddCx.h still missing`.
+- Symptom: `TOOLCHAIN FAILED: IddCx.h still missing after the WDK install`; `Include\10.0.26100.0\um` contained an `iddcx` directory with `1.0` … `1.10`, not a top-level `IddCx.h`.
+- Root cause: the WDK 26100 layout nests IddCx headers per interface version under `um\iddcx\<major>.<minor>\IddCx.h`, and the check assumed the older flat `um\IddCx.h`.
+- Fix: check for the `um\iddcx` directory instead, and record that path in `C:\toolchain-done.txt`.
+- Regression test: `just vm-toolchain win11` re-run completes and the S4 build resolves IddCx through the WDK toolset.
+- Notes: the versioned layout is what lets the vcxproj pin `IDDCX_VERSION_MAJOR/MINOR`.
+
+### B-036: The SDK bundle no longer accepts the `/features` switch
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the first `just vm-toolchain win11`: Visual Studio Build Tools installed, then the SDK installer exited 1001.
+- Symptom: `TOOLCHAIN FAILED: Windows SDK 26100 installer failed with exit 1001`; the SDK log said `ERROR: The following features specified by the /features switch are not available: OptionId.WindowsSoftwareDevelopmentKit`.
+- Root cause: the fwlink now resolves to SDK bundle 10.1.26100.6901, which no longer offers that optional feature. The script was written against the older 26100.6584 bundle.
+- Fix: install the SDK with `/quiet /norestart /log C:\sdk-install.log`; the default component set includes the headers and tools. The same change logs the WDK install.
+- Regression test: `just vm-toolchain win11` re-run skips the SDK and finishes; the S4 driver build uses the installed headers.
+- Notes: pinning the fwlink number would not help, because Microsoft updates the payload behind it.
 
 ### B-035: `serde_json` 1.0.154 had a RawValue validation vulnerability
 - Status: fixed

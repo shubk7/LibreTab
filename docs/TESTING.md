@@ -113,6 +113,8 @@ just vm-toolchain <vm>            # install VS Build Tools + SDK + WDK in the de
 
 `vm-test` and `vm-shell` always boot a throwaway overlay and delete it afterwards. `vm-dev` instead keeps one overlay per VM in `$LIBRETAB_VM_DIR/dev/`, so a driver toolchain, a built `.sys` file or a debugger setting survives between calls; the base image is still never modified. Use it for interactive driver work, and `vm-test` for anything that must be reproducible.
 
+`vm-toolchain` installs the VS Build Tools driver component (`Component.Microsoft.Windows.DriverKit.BuildTools`) and the Spectre runtime libraries in addition to the SDK and WDK: the WDK's own installer does not register the `WindowsUserModeDriver10.0` MSBuild toolset for Build Tools (B-038), and the driver projects build with Spectre mitigation (B-039). Display checks must run in an interactive session; SSH lands in session 0, which has no displays.
+
 #### VM setup runbook (for the agent)
 
 Rules:
