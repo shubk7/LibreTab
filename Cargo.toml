@@ -25,6 +25,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # FFI (evdi, Windows display/input APIs).
 libc = "0.2"
+# Windows software devices, IddCx control, input injection and media. Features
+# are selected by the crates that use them (ADR-0031).
+windows = "0.62"
 
 # Protocol serialization. See ADR-0019.
 serde = { version = "1.0", features = ["derive"] }

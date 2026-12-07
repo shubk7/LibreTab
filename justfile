@@ -49,6 +49,11 @@ lint:
     @if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/; fi
     # Kotlin lint runs in `just android-test` (it needs the Android SDK/NDK).
 
+# Type-check Windows-only host code (no Windows linker needed)
+check-windows:
+    rustup target add x86_64-pc-windows-msvc
+    cargo check -p libretab-display --lib --example swdevice --target x86_64-pc-windows-msvc
+
 # Unit and integration tests
 test:
     cargo nextest run --workspace
@@ -105,8 +110,8 @@ fuzz-smoke:
     cargo +nightly fuzz run --target x86_64-unknown-linux-gnu messages -- -max_total_time=10
 
 # Everything CI runs. Run this before pushing.
-ci: lint test test-encode sim android-test fuzz-smoke dist
-    # TODO: Windows driver build check
+ci: lint check-windows test test-encode sim android-test fuzz-smoke dist
+    # TODO: Windows C++ driver build check
 
 # Real-hardware benchmarks (see docs/TESTING.md, tier 3)
 bench:

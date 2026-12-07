@@ -2,7 +2,8 @@
 #
 # Run by scripts/vm/toolchain.sh over SSH. Installs Visual Studio 2022 Build
 # Tools (C++ workload plus the driver toolset and Spectre libraries), the
-# Windows 11 SDK and the matching WDK, then writes C:\toolchain-done.txt.
+# Windows 11 SDK, the matching WDK and the repo-pinned Rust toolchain, then
+# writes C:\toolchain-done.txt.
 # Idempotent: each step is skipped when its output already exists, so a re-run
 # only fills gaps.
 #
@@ -29,6 +30,11 @@ $vsSetup = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\setup.exe'
 # The WDK keeps its versioned headers under um\iddcx\<version>\, not directly in
 # um\ (B-037).
 $iddcx = Join-Path $kits "Include\$sdkVersion\um\iddcx"
+# Keep in sync with rust-toolchain.toml. The Software Device host and the
+# future Windows daemon are built in this same guest.
+$rustChannel = '1.99.1'
+$rustup = Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe'
+$rustc = Join-Path $env:USERPROFILE '.cargo\bin\rustc.exe'
 
 function Write-Step([string]$text) {
     Write-Host "==> $text"
@@ -121,7 +127,25 @@ try {
         throw "WindowsUserModeDriver10.0 toolset still missing; check C:\toolchain.log"
     }
 
+    if (-not (Test-Path $rustup)) {
+        Write-Step 'installing rustup'
+        & winget install --id Rustlang.Rustup -e --silent `
+            --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if ($LASTEXITCODE -ne 0) { throw "rustup install failed (exit $LASTEXITCODE)" }
+    } else {
+        Write-Step 'rustup already present'
+    }
+    if (-not (Test-Path $rustup)) {
+        throw "rustup not found at $rustup after installation"
+    }
+    Write-Step "installing Rust $rustChannel (MSVC)"
+    & $rustup toolchain install $rustChannel --profile minimal
+    if ($LASTEXITCODE -ne 0) { throw "Rust toolchain install failed (exit $LASTEXITCODE)" }
+    & $rustup default $rustChannel
+    if ($LASTEXITCODE -ne 0) { throw "could not select Rust $rustChannel (exit $LASTEXITCODE)" }
+
     $msbuildVersion = (& $msbuild -version -nologo | Select-Object -Last 1)
+    $rustVersion = (& $rustc --version)
     @(
         'status=ok'
         "finished=$((Get-Date).ToUniversalTime().ToString('o'))"
@@ -130,6 +154,7 @@ try {
         "iddcx=$iddcx"
         "toolset=$toolset"
         "wdk_root=$kits"
+        "rust=$rustVersion"
     ) | Set-Content -Path 'C:\toolchain-done.txt' -Encoding ascii
 
     Write-Step 'done'

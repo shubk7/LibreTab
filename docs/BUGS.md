@@ -64,9 +64,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-043 | fixed | driver | Windows 11 | `EvtDeviceD0Entry` never stored the adapter handle, so a second D0 entry would create a duplicate adapter | this commit |
 | B-044 | fixed | testing (VM) | Windows 11 | A second driver install failed with pnputil exit 3010 because the bound UMDF DLL cannot be replaced while loaded and old `oemN` packages pile up | this commit |
 | B-045 | fixed | driver | Windows 11 | The IddCx stall watchdog terminated the driver host every ~10 s because `AssignSwapChain` accepted the swap chain but never acquired a frame | this commit |
+| B-047 | fixed | testing (VM) | Windows 11 | The second Rust-host build failed with LNK1104 because the previous scheduled-task host still had `swdevice.exe` open | this commit |
 | B-046 | fixed | testing (VM) | Windows 11 | The display probe scanned `\\.\DISPLAY1`…`8`, but a reinstalled IddCx adapter can enumerate as `DISPLAY9` or higher, so a working display was reported missing | this commit |
 
 ## Entries
+
+### B-047: A running device host locks the next Rust build
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the second `just vm-driver win11 check` after replacing devgen with the Rust host.
+- Symptom: `link.exe` failed with `LNK1104: cannot open file 'C:\libretab-host\target\release\examples\swdevice.exe'`.
+- Root cause: the first run's scheduled task still held the device open by running that executable. The install script stopped it, but the Rust build ran before the install script.
+- Fix: `driver.sh` stops `LibreTabDeviceHost` and any previous `swdevice` process before invoking Cargo, in addition to the install-time cleanup.
+- Regression test: `just vm-driver win11 check` twice in a row without a guest reboot. Both builds link and both display probes pass.
 
 ### B-046: The display probe missed adapters numbered above 8
 - Status: fixed
@@ -96,7 +107,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Found: 2026-12-07, the second `just vm-driver win11 check` after changing `Driver.cpp`.
 - Symptom: the install step stopped at `pnputil install failed (exit 3010)` with "System reboot is needed to complete install operations". The dev loop was left with `oem2`/`oem3`/`oem4` copies of the same package.
 - Root cause: the previous device still bound the loaded `LibreTabIdd.dll`, so the driver store could not replace it in place; each install also staged another `oemN` package instead of replacing the old one.
-- Fix: `install-driver.ps1 -ReplaceExisting` removes the devgen device and every staged LibreTab package before signing and staging; `driver.sh` passes the switch. A remaining 3010 is now reported as an actionable error instead of a generic failure.
+- Fix: `install-driver.ps1 -ReplaceExisting` removes the test device and every staged LibreTab package before signing and staging; `driver.sh` passes the switch. A remaining 3010 is now reported as an actionable error instead of a generic failure. The harness now also stops the Rust device host before building and installing (B-047).
 - Regression test: `just vm-driver win11 check` twice in a row, the second with a changed binary. Both must reach `2000x1200@60` without a guest reboot.
 - Notes: the production uninstall and upgrade flow needs the same idea, but must not remove a device the daemon owns.
 

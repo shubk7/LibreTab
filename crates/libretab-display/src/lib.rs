@@ -14,6 +14,8 @@ mod error;
 mod evdi;
 mod fake;
 mod frame;
+#[cfg(windows)]
+mod swdevice;
 
 use std::time::Duration;
 
@@ -26,6 +28,8 @@ pub use evdi::EvdiBackend;
 pub use fake::{FakeDisplay, FakeFrameBehavior};
 pub use frame::{CapturedFrame, DirtyRect};
 pub use libretab_encode::PixelFormat;
+#[cfg(windows)]
+pub use swdevice::IddCxDevice;
 
 /// A host virtual display backend.
 ///

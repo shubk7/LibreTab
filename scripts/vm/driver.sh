@@ -3,11 +3,11 @@
 #
 # Usage: driver.sh <vm> [build|install|check]
 #
-# build   copies driver/windows into the guest and compiles it with the WDK
-#         toolset installed by `just vm-toolchain`
-# install builds, test-signs, stages the package and binds it to a
-#         root-enumerated test device (devgen); the daemon's SwDeviceCreate
-#         path is not part of this yet
+# build   copies driver/windows and the Rust workspace into the guest, then
+#         compiles the driver and the SoftwareDevice host with the toolchain
+#         installed by `just vm-toolchain`
+# install builds, test-signs and stages the package, then creates the software
+#         device through the production Rust host in an elevated scheduled task
 # check   runs scripts/windows/check-display.ps1 in the console session and
 #         fails unless the virtual display offers and accepts 2000x1200@60
 #
@@ -43,7 +43,15 @@ vm_log "copying $src to C:\\libretab-driver"
 ssh_guest 'Remove-Item C:\libretab-driver -Recurse -Force -ErrorAction SilentlyContinue' >/dev/null 2>&1 || true
 scp -q -r "${SSH_OPTS[@]}" "$src" "$VM_USER@$VM_IP:C:/libretab-driver"
 
-for script in build-driver install-driver check-display; do
+# Copy sources, not host build output. Keeping C:\libretab-host\target between
+# runs makes the Rust host build incremental.
+vm_log "copying the Rust workspace to C:\\libretab-host"
+ssh_guest 'Remove-Item C:\libretab-host\crates -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\libretab-host | Out-Null'
+scp -q -r "${SSH_OPTS[@]}" "$repo_root/crates" "$VM_USER@$VM_IP:C:/libretab-host/"
+scp -q "${SSH_OPTS[@]}" "$repo_root/Cargo.toml" "$repo_root/Cargo.lock" \
+    "$repo_root/rust-toolchain.toml" "$VM_USER@$VM_IP:C:/libretab-host/"
+
+for script in build-driver install-driver start-device-host check-display; do
     scp -q "${SSH_OPTS[@]}" "$repo_root/scripts/windows/$script.ps1" \
         "$VM_USER@$VM_IP:C:/libretab-$script.ps1"
 done
@@ -51,16 +59,26 @@ done
 vm_log "building the driver"
 ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-build-driver.ps1 -Project C:\libretab-driver\LibreTabIdd.vcxproj'
 
+# Windows locks the running executable. Stop the previous host before linking,
+# not just before driver installation (B-047).
+ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDeviceHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "swdevice" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2'
+
+vm_log "building the Rust software-device host"
+ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-display --example swdevice; if ($LASTEXITCODE -ne 0) { throw "Rust host build failed (exit $LASTEXITCODE)" }'
+
 if [ "$stage" = build ]; then
     vm_log "driver built; package is C:\\libretab-driver\\x64\\Release\\LibreTabIdd"
     exit 0
 fi
 
 vm_log "installing the driver (test-signed)"
-ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-install-driver.ps1 -Package C:\libretab-driver\x64\Release\LibreTabIdd -CreateTestDevice -ReplaceExisting'
+ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-install-driver.ps1 -Package C:\libretab-driver\x64\Release\LibreTabIdd -ReplaceExisting'
+
+vm_log "creating the software device with the Rust host"
+ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-start-device-host.ps1 -Executable C:\libretab-host\target\release\examples\swdevice.exe'
 
 if [ "$stage" = install ]; then
-    vm_log "driver installed"
+    vm_log "driver installed; the scheduled task keeps the monitor alive"
     exit 0
 fi
 

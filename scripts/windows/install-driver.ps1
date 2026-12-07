@@ -5,19 +5,16 @@
 # (signing changes the DLL hash), signs the catalog and stages the package in
 # the driver store.
 #
-# -CreateTestDevice additionally creates a root-enumerated device with the WDK's
-# devgen so the driver can be exercised before the daemon's SwDeviceCreate path
-# exists. Production installs leave that switch off; the daemon creates a
-# software device instead (ADR-0031). -ReplaceExisting removes the test device
-# and every staged LibreTab package first, so a rebuilt DLL can be installed
-# without a reboot.
+# The host's SoftwareDevice wrapper creates the PnP device separately
+# (start-device-host.ps1 in the VM loop). -ReplaceExisting stops that host,
+# removes any previous test device and every staged LibreTab package first, so
+# a rebuilt DLL can be installed without a reboot.
 #
-# Usage: install-driver.ps1 -Package <package dir> [-CreateTestDevice] [-ReplaceExisting]
+# Usage: install-driver.ps1 -Package <package dir> [-ReplaceExisting]
 
 param(
     [Parameter(Mandatory = $true)]
     [string]$Package,
-    [switch]$CreateTestDevice,
     [switch]$ReplaceExisting
 )
 
@@ -41,11 +38,25 @@ if ($ReplaceExisting) {
     # cannot be overwritten. Removing the test device first unloads it, and
     # deleting the staged copies keeps repeated dev installs from piling up
     # oemN packages (pnputil then reports 3010 "reboot required").
-    Write-Host '==> removing the previous test device and driver packages'
-    $instance = Get-PnpDevice -InstanceId 'ROOT\DEVGEN\LIBRETABIDD' -ErrorAction SilentlyContinue
-    if ($instance) {
-        & pnputil.exe /remove-device 'ROOT\DEVGEN\LIBRETABIDD'
-        if ($LASTEXITCODE -ne 0) { throw "pnputil remove-device failed (exit $LASTEXITCODE)" }
+    Write-Host '==> removing the previous device host and driver packages'
+    # A scheduled task owns the software device between harness invocations.
+    # Stop it before replacing the DLL: closing its handle removes the device
+    # and unloads the UMDF driver.
+    Get-ScheduledTask -TaskName 'LibreTabDeviceHost' -ErrorAction SilentlyContinue |
+        Stop-ScheduledTask -ErrorAction SilentlyContinue
+    Get-Process -Name 'swdevice' -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+
+    # DEVGEN is the pre-S5 harness device; SWD is the production Rust host.
+    # Only remove present devices: a closed software device leaves a harmless
+    # phantom registry node that PnP reuses on the next creation.
+    foreach ($id in @('ROOT\DEVGEN\LIBRETABIDD', 'SWD\LibreTab\LibreTabIdd')) {
+        $instance = Get-PnpDevice -InstanceId $id -PresentOnly -ErrorAction SilentlyContinue
+        if ($instance) {
+            & pnputil.exe /remove-device $id
+            if ($LASTEXITCODE -ne 0) { throw "pnputil remove-device $id failed (exit $LASTEXITCODE)" }
+        }
     }
     $packages = Get-WindowsDriver -Online |
         Where-Object { $_.OriginalFileName -like '*libretabidd.inf' }
@@ -97,23 +108,8 @@ Write-Host '==> staging the driver package'
 & pnputil.exe /add-driver $inf
 if ($LASTEXITCODE -ne 0) { throw "pnputil failed (exit $LASTEXITCODE)" }
 
-if ($CreateTestDevice) {
-    $devgen = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Tools' -Recurse -Filter devgen.exe |
-        Where-Object { $_.FullName -match '\\x64\\' } |
-        Select-Object -Last 1
-    if (-not $devgen) { throw 'devgen.exe not found; install the WDK tools' }
-
-    Write-Host '==> creating the root-enumerated test device'
-    $existing = Get-PnpDevice -InstanceId 'ROOT\DEVGEN\LIBRETABIDD' -ErrorAction SilentlyContinue
-    if (-not $existing) {
-        & $devgen.FullName /add /bus ROOT /instanceid LibreTabIdd /hardwareid 'Root\LibreTabIdd'
-        if ($LASTEXITCODE -ne 0) { throw "devgen failed (exit $LASTEXITCODE)" }
-        Start-Sleep -Seconds 2
-    }
-}
-
-# Run /install last: pnputil only binds a package to devices that are already
-# present, and the test device may have been created just above.
+# The software device is created after this script by the Rust host. PnP binds
+# the staged package automatically when that device appears.
 Write-Host '==> installing the driver package'
 & pnputil.exe /add-driver $inf /install
 if ($LASTEXITCODE -eq 3010) {
