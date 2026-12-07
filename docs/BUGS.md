@@ -52,8 +52,32 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-031 | fixed | testing (VM) | Windows 11 | `New-Item -Force` on the existing `BitLocker` registry key aborted provisioning with "Cannot delete a subkey tree..." | this commit |
 | B-032 | fixed | testing (VM) | Windows 11 | libvirt chowns the UEFI NVRAM to `libvirt-qemu`, so the harness could not copy it for the base image | this commit |
 | B-033 | fixed | testing (VM) | Windows 11 | libvirt's default topology was `sockets=4,cores=1`; Windows client uses one socket, so the guest had 1 usable CPU | this commit |
+| B-034 | fixed | build | all | `deny.toml` ignored RUSTSEC-2026-0620, which the newer snow/curve25519-dalek no longer triggers, so `cargo deny check` failed on the stale ignore | this commit |
+| B-035 | fixed | build | all | `serde_json` 1.0.154 is affected by RUSTSEC-2026-0649 (RawValue built from a `Map` skips JSON validation) | this commit |
 
 ## Entries
+
+### B-035: `serde_json` 1.0.154 had a RawValue validation vulnerability
+- Status: fixed
+- Area: build / dependencies
+- Platform: all
+- Found: 2026-12-07, `just ci` -> `cargo deny check` after the advisory database gained RUSTSEC-2026-0649.
+- Symptom: `error[vulnerability]: Deserializing RawValue from Map skips JSON validation` for `serde_json 1.0.154`.
+- Root cause: the advisory was published after the lockfile last moved. `serde_json`'s `RawValue` deserialized from a `Map` could hold commas or newlines, so a value could smuggle extra fields into an enclosing JSON document.
+- Fix: `cargo update -p serde_json` (1.0.154 -> 1.0.157, the first patched release).
+- Regression test: `cargo deny check` and `cargo audit` in `just ci` / CI.
+- Notes: the advisory only affects code that builds a `RawValue` from a `serde_json::Map`; taking the update is cheaper than auditing every use.
+
+### B-034: A stale advisory ignore failed `cargo deny check`
+- Status: fixed
+- Area: build
+- Platform: all
+- Found: 2026-12-07, `just ci` failed in `lint` with `advisory-not-detected` for RUSTSEC-2026-0620.
+- Symptom: `error[advisory-not-detected]: advisory was not encountered` pointing at the `ignore` entry in `deny.toml`.
+- Root cause: `deny.toml` ignored RUSTSEC-2026-0620 for `curve25519-dalek` 4.x, but the lockfile already had 5.1.0 through `snow` 0.10.2, so the advisory no longer matched anything. `cargo-deny` treats an unused ignore as an error.
+- Fix: remove the ignore entry. The dependency is now on a version the advisory does not cover.
+- Regression test: `cargo deny check` in `just ci`; it fails if an ignore ever goes stale again.
+- Notes: the ignore's own "revisit when snow accepts curve25519-dalek >= 5.1.0" condition had been met; nothing noticed until the advisory check ran.
 
 ### B-033: Windows saw one CPU because the vCPUs were four sockets
 - Status: fixed
