@@ -1,0 +1,16 @@
+[package]
+name = "s5-swdevice"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone on purpose: a spike must not drag the workspace into a Windows-only
+# dependency or CI.
+[workspace]
+
+[dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Devices_Enumeration_Pnp",
+    "Win32_Devices_Properties",
+    "Win32_Security",
+] }

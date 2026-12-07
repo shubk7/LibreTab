@@ -47,7 +47,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [~] Minimal IddCx C++ driver: builds, installs and publishes a 2000x1200@60 monitor (edid-less, ADR-0031); it consumes the swap chain on a worker thread but drops the pixels, and the mode control channel is still missing
 - [ ] Windows `DisplayBackend`
 - [ ] Windows daemon + dashboard + tray
-- [~] Driver install/uninstall flow (test signing for now): test-sign + stage + bind works in the dev VM via `just vm-driver`; the daemon's `SwDeviceCreate` device and a user-facing installer are still missing
+- [~] Driver install/uninstall flow (test signing for now): test-sign + stage + the production Rust `SwDeviceCreate` host work in the dev VM via `just vm-driver`; the daemon integration, the privileged host design (R-016) and a user-facing installer are still missing
 - [~] VM suite for driver install and monitor enumeration: `just vm-driver win11 check` passes; it is not wired into CI yet
 - [ ] Windows `.zip` bundle with driver install/uninstall scripts
 
@@ -112,3 +112,4 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 | R-013 | Linux packaging | Creating an evdi node at runtime needs root (`/sys/devices/evdi/add` is `0600 root:root`), but the daemon runs in the user session | Decide in M2: `initial_device_count` plus cleanup, a udev rule, or a privileged helper | open (S1 confirmed the permission; pre-created nodes are usable by the seat user via logind's ACL) |
 | R-014 | Protocol | Pairing completes independently on each side: the tablet trusts the host as soon as the user confirms, the host stores the tablet only after `ConfirmPair`. A host crash in between leaves a tablet that can never reconnect (B-009 is the user-visible mitigation) | Decide before v1 whether to add a host-to-tablet confirmation message (wire-format change) or keep the "Pair new host" recovery | open |
 | R-015 | Linux display | The KWin GPU-rendering fix is a local patch (`packaging/kwin/`, ADR-0030): it can break on a KWin update and has not been tested on SoC/hybrid systems with a discrete primary GPU | Rebase and re-run spike S7 per KWin release; upstream the patch; test on target hardware | open |
+| R-016 | Windows host | `SwDeviceCreate` requires administrator access, but the dashboard and session clients should stay unprivileged. The daemon therefore needs elevation or a separate privileged service/helper that owns the monitor | Decide the privileged host shape before the Windows daemon; keep the security boundary minimal | open (S5 confirmed `E_ACCESSDENIED` with a limited token; the elevated Rust host works) |

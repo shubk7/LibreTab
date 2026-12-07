@@ -38,15 +38,17 @@ Not implemented yet:
 
 ## Build
 
-Requires Visual Studio Build Tools, the Windows SDK and the WDK (26100 or
-newer). The project builds with `MSBuild`; it is not part of the Rust workspace
-and `just ci` does not touch it.
+The driver requires Visual Studio Build Tools, the Windows SDK and the WDK
+(26100 or newer); the software-device example uses the repo-pinned Rust MSVC
+toolchain. The C++ project builds with `MSBuild`; it is not part of the Rust
+workspace and `just ci` does not touch it (CI does type-check the Rust host for
+the Windows target).
 
 Inside the Windows dev VM the harness does everything:
 
 ```sh
-just vm-toolchain win11     # once: VS Build Tools + SDK + WDK
-just vm-driver win11 build  # compile; package in C:\libretab-driver\x64\Release\LibreTabIdd
+just vm-toolchain win11     # once: VS Build Tools + SDK + WDK + pinned Rust
+just vm-driver win11 build  # driver + Rust host; driver package in C:\libretab-driver\x64\Release\LibreTabIdd
 ```
 
 ## Install and test
@@ -58,23 +60,25 @@ just vm-driver win11 check    # console-session probe: 2000x1200@60 is offered a
 
 `install` runs `scripts/windows/install-driver.ps1`, which:
 
-1. removes the previous test device and every staged LibreTab package
-   (`-ReplaceExisting`), so a rebuilt DLL can replace the bound one without a
-   reboot,
+1. stops the previous Rust device host and removes any previous test device
+   and every staged LibreTab package (`-ReplaceExisting`), so rebuilt
+   executables and the bound DLL can be replaced without a reboot,
 2. signs `LibreTabIdd.dll` with the self-signed `CN=LibreTab IddCx Test`
    certificate (machine store, trusted only in the throwaway VM),
 3. regenerates and signs the catalog with Inf2Cat/signtool (signing the DLL
    invalidates the catalog),
-4. stages the package with `pnputil /add-driver`,
-5. creates a root-enumerated device with the WDK's `devgen`
-   (`ROOT\DEVGEN\LIBRETABIDD`, hardware ID `Root\LibreTabIdd`) — this stands in
-   for the daemon's `SwDeviceCreate` until that path exists,
-6. runs `pnputil /add-driver ... /install`, which must come **after** the
-   device exists: `pnputil` only binds to devices that are already present.
+4. stages the package with `pnputil /add-driver ... /install`.
 
-The display probe needs the interactive console session; SSH lands in session 0,
-which has no displays. The VM autologons, so `scripts/vm/driver.sh` runs the
-probe from an interactive scheduled task and reads its output file.
+`scripts/vm/driver.sh` then starts the production `IddCxDevice` wrapper through
+`scripts/windows/start-device-host.ps1`. The `swdevice` example runs in an
+elevated interactive scheduled task, creates `SWD\LibreTab\LibreTabIdd` with
+hardware ID `Root\LibreTabIdd`, and keeps the handle open. PnP binds the staged
+package automatically. Closing the process removes the monitor.
+
+`SwDeviceCreate` requires administrator access, and the display probe needs
+the interactive console session; SSH lands in session 0, which has no displays.
+The VM autologons, so both the device host and the probe run from scheduled
+tasks. The probe's output is read back from a file.
 
 Test signing must be on in the guest (`bcdedit /set testsigning on`, reboot).
 Nothing here is suitable for a normal user's machine yet; see "Signing" in

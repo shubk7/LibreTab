@@ -41,6 +41,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just gui` | Run the Slint dashboard; extra args are passed through |
 | `just fmt` | Format Rust code |
 | `just lint` | `fmt --check`, clippy (`-D warnings`), `cargo deny check` (+ Kotlin lint later) |
+| `just check-windows` | Type-check the Windows-only host library and `swdevice` example for `x86_64-pc-windows-msvc` (no Windows linker needed) |
 | `just test` | Unit and integration tests (`cargo nextest`), including the daemon flow against the simulated tablet |
 | `just test-encode` | Encoder tests with the FFmpeg backend (needs FFmpeg development headers) |
 | `just sim` | Integration tests against the simulated tablet |
@@ -277,3 +278,4 @@ Environment problems that are not product bugs go here (symptom, cause, fix).
 - **`insmod: ERROR: could not insert module …: Invalid module format` after a system update.** Seen on 2026-12-04: the rolling update shipped kernel 7.3.7-2 while the evdi modules under `target/` were built the day before against 7.3.6-3, and a module only loads into the kernel release it was built for. Rebuild the patched module (and the stock baseline if you use it) after every kernel update and before loading; the build script compares the built vermagic with `uname -r` and warns about a mismatch. Note the reboot subtlety: updating the kernel but staying on the old one makes a fresh build target the *new* headers, so it will not load until you reboot either.
 - **Windows driver build logs `INF verification exception: Unable to load DLL 'x86\InfVerif.dll'`.** WDK 26100 ships InfVerif only for x64/arm64 while the MSBuild task still probes an x86 path. MSBuild exits 0 and the package is complete; the install script regenerates and signs the catalog anyway. No action needed (B-041).
 - **`just vm-driver win11 check` times out with "display check produced no output".** The probe reads and changes displays, which only exist in the interactive console session; SSH runs in session 0. The dev overlay must autologon (see the runbook above) and the check runs from a scheduled task. If it still fails, RDP in and run `C:\libretab-check-display.ps1` by hand.
+- **Creating the Windows software device fails with `0x80070005` / `E_ACCESSDENIED`.** `SwDeviceCreate` requires administrator access, even after the driver package is staged. The VM harness uses an elevated scheduled task; do not run `swdevice.exe` from a limited shell. The production privileged-host boundary is still being designed (R-016).
