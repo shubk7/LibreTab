@@ -58,8 +58,93 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-039 | fixed | testing (VM) | Windows 11 | The driver projects build with Spectre mitigation, but the Build Tools install had no Spectre runtime libraries, so the S4 build stopped with MSB8040 | this commit |
 | B-038 | fixed | testing (VM) | Windows 11 | The WDK installer does not register the `WindowsUserModeDriver10.0` MSBuild toolset for Visual Studio Build Tools, so a successful WDK install still failed the driver build with MSB8020 | this commit |
 | B-037 | fixed | testing (VM) | Windows 11 | The toolchain looked for `um\IddCx.h`, but the WDK installs it under `um\iddcx\<version>\`, so a successful WDK install was reported as missing | this commit |
+| B-040 | fixed | driver | Windows 11 | `Driver.h` included `iddcx.h` before the WDF headers, so the first build failed on undefined Windows types inside `iddcx.h` | this commit |
+| B-041 | wontfix | build | Windows 11 | WDK 26100's InfVerif task looks for `x86\InfVerif.dll`, which the kit does not ship, so every build logs a verification exception | n/a (upstream kit) |
+| B-042 | open | driver | Windows 11 | Installing the driver logs `Using WDF schema version 2.23 when section requires version 2.25` | — |
+| B-043 | fixed | driver | Windows 11 | `EvtDeviceD0Entry` never stored the adapter handle, so a second D0 entry would create a duplicate adapter | this commit |
+| B-044 | fixed | testing (VM) | Windows 11 | A second driver install failed with pnputil exit 3010 because the bound UMDF DLL cannot be replaced while loaded and old `oemN` packages pile up | this commit |
+| B-045 | fixed | driver | Windows 11 | The IddCx stall watchdog terminated the driver host every ~10 s because `AssignSwapChain` accepted the swap chain but never acquired a frame | this commit |
+| B-046 | fixed | testing (VM) | Windows 11 | The display probe scanned `\\.\DISPLAY1`…`8`, but a reinstalled IddCx adapter can enumerate as `DISPLAY9` or higher, so a working display was reported missing | this commit |
 
 ## Entries
+
+### B-046: The display probe missed adapters numbered above 8
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, first green run of the frame-consuming driver (`just vm-driver win11 check`).
+- Symptom: the driver, monitor and mode list were all fine (`2000x1200@60` in `Win32_VideoController`), but the probe printed only `\\.\DISPLAY1` and failed with `no display reports a 2000x1200@60 mode`.
+- Evidence: enumerating with `EnumDisplayDevices` showed the LibreTab adapter at `\\.\DISPLAY9` (and `DISPLAY10` after the next reinstall), attached, at `2000x1200@60`.
+- Root cause: `check-display.ps1` looped over a hardcoded `1..8`. Windows does not renumber display adapters contiguously after a device is removed and re-added, so the bound was wrong.
+- Fix: enumerate adapters with `EnumDisplayDevices(NULL, i, …)` and probe every name it returns, this commit.
+- Regression test: `just vm-driver win11 check` twice in a row. The installed device is re-created each time, which has moved the adapter to `DISPLAY9` and `DISPLAY10`; both runs pass.
+
+### B-045: IddCx kills the driver for not consuming frames
+- Status: fixed
+- Area: driver
+- Platform: Windows 11 guest
+- Found: 2026-12-07, `just vm-driver win11 check` after the monitor first arrived. The device showed `Error` (Code 43) and nothing but the basic adapter was attached to the desktop.
+- Symptom: `Microsoft-Windows-DriverFrameworks-UserMode` 10120/10121 every ~10 s ("runtime failure … hosting process has been terminated"), then 10111/10112, and a WER `WUDFVerifierFailure` for `LibreTabIdd.dll` with `ErrorNumber=0x501000400000200` and `FxVerifierDriverReportedBugcheck`. Setting `TerminateIndirectOnStall=0` under `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` kept the device up, which isolated it to the IddCx stall watchdog.
+- Root cause: `EvtIddCxMonitorAssignSwapChain` returned success without ever calling `IddCxSwapChainReleaseAndAcquireBuffer`/`IddCxSwapChainFinishedProcessingFrame`. The `IddCx.h` contract is explicit: if the driver does not call `FinishedProcessingFrame` within 10 seconds of `hNextSurfaceAvailable` being signalled, the OS bugchecks the driver (B-045 is the driver-side consequence of the documented watchdog, not a framework bug).
+- Fix: `SwapChainProcessor` starts a worker thread that creates a D3D11 device on the render adapter, calls `IddCxSwapChainSetDevice`, then acquires, finishes and re-acquires frames until the chain is unassigned. `UnassignSwapChain` and the monitor's WDF cleanup callback join the worker so it never touches a dead chain. Pixels are dropped until the daemon link exists.
+- Regression test: `just vm-driver win11 check` with the watchdog at its default (the registry override removed). The device stays `OK` and the probe reaches `2000x1200@60`; no `DriverFrameworks-UserMode` 1012x events appear during the run.
+
+### B-044: Re-installing the driver needs a reboot it should not need
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the second `just vm-driver win11 check` after changing `Driver.cpp`.
+- Symptom: the install step stopped at `pnputil install failed (exit 3010)` with "System reboot is needed to complete install operations". The dev loop was left with `oem2`/`oem3`/`oem4` copies of the same package.
+- Root cause: the previous device still bound the loaded `LibreTabIdd.dll`, so the driver store could not replace it in place; each install also staged another `oemN` package instead of replacing the old one.
+- Fix: `install-driver.ps1 -ReplaceExisting` removes the devgen device and every staged LibreTab package before signing and staging; `driver.sh` passes the switch. A remaining 3010 is now reported as an actionable error instead of a generic failure.
+- Regression test: `just vm-driver win11 check` twice in a row, the second with a changed binary. Both must reach `2000x1200@60` without a guest reboot.
+- Notes: the production uninstall and upgrade flow needs the same idea, but must not remove a device the daemon owns.
+
+### B-043: A second D0 entry creates a duplicate IddCx adapter
+- Status: fixed
+- Area: driver
+- Platform: Windows 11
+- Found: 2026-12-07, self-review of the first driver cut before committing.
+- Symptom: `EvtDeviceD0Entry` guards on `DeviceContext::adapter`, but the handle was never written, so the guard never fired. Idle power-down and resume would call `IddCxAdapterInitAsync` a second time for the same device.
+- Root cause: `IDARG_OUT_ADAPTER_INIT::AdapterObject` was discarded after the async init call.
+- Fix: store `out.AdapterObject` in the device context when `IddCxAdapterInitAsync` succeeds, this commit.
+- Regression test: none yet; it needs a D0/reboot cycle in the VM (the driver currently never power-downs during the check).
+- Notes: valid immediately even though `EvtIddCxAdapterInitFinished` runs later.
+
+### B-042: The installed driver reports a WDF schema mismatch
+- Status: open
+- Area: driver
+- Platform: Windows 11 26100 guest
+- Found: 2026-12-07, first install of the production driver (`just vm-driver win11 install`).
+- Symptom: setup logs `Using WDF schema version 2.23 when section requires version 2.25`. The driver still binds and the monitor appears.
+- Evidence: install output in the dev VM; the INF's `UmdfLibraryVersion` is stamped from `$UMDFVERSION$` (2.25) and the vcxproj sets `UMDF_VERSION_MINOR=25`.
+- Root cause: not yet established. Candidates: the WDK build links the driver entry against an older WDF schema than the INF declares, or the guest's WDF framework version does not match the kit.
+- Fix: —
+- Regression test: none yet. `just vm-driver win11 install` reproduces it.
+- Notes: must be resolved before any real install. A schema mismatch can mean the framework refuses to load the driver on a machine without the exact UMDF version. Investigate together with the `SwDeviceCreate` host step.
+
+### B-041: InfVerif looks for an x86 verifier the WDK does not ship
+- Status: wontfix
+- Area: build
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the first production driver build (and earlier in spike S4).
+- Symptom: the build logs `INF verification exception: Unable to load DLL 'x86\InfVerif.dll'`, but MSBuild exits 0 and produces the package.
+- Evidence: WDK 26100.6584 only ships `build\10.0.26100.0\bin\{x64,arm64}\infverif.dll`; the MSBuild task still probes an x86 path in this kit layout.
+- Root cause: upstream kit packaging/task mismatch, not LibreTab code.
+- Fix: none; the catalog is regenerated and re-signed by `install-driver.ps1` anyway, so verification output is not trusted blindly.
+- Regression test: none. `just vm-driver win11 build` must keep exiting 0.
+- Notes: if a future WDK fixes the path, remove this entry's warning from the driver README.
+
+### B-040: The driver headers must include `windows.h` before `iddcx.h`
+- Status: fixed
+- Area: driver
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the first build of `driver/windows/`.
+- Symptom: MSBuild failed compiling `Driver.cpp` with undefined Windows types from `iddcx.h` (`DWORD`, `LUID`, `DISPLAYCONFIG_*`).
+- Root cause: `iddcx.h` reaches `winioctl.h`/DXGI headers, which expect the user-mode Windows types. WDF's own headers only pull in the WDM subset, so the include order matters.
+- Fix: `Driver.h` includes `<windows.h>`, `<wudfwdm.h>`, `<wdf.h>`, `<iddcx.h>` in that order, with a comment on why, this commit.
+- Regression test: `just vm-driver win11 build` (the compile is the regression test).
+- Notes: `Modes.h` includes `<iddcx.h>` too; it relies on `Driver.h` having included `<windows.h>` first, so keep the order in `Driver.h` if either header is touched.
 
 ### B-039: The driver toolset needs the Spectre runtime libraries
 - Status: fixed

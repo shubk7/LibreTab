@@ -7,6 +7,7 @@
 *.cmd text eol=crlf
 *.vcxproj text eol=crlf
 *.sln text eol=crlf
+*.inf text eol=crlf
 
 # Binary files: never diff or convert.
 *.png binary

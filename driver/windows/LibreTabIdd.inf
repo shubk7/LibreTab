@@ -1,0 +1,75 @@
+;
+; LibreTabIdd.inf
+;
+; Indirect display (IddCx) driver for the LibreTab virtual monitor.
+; Root-enumerated so it can be created by the daemon/harness without hardware;
+; IddCx sits on top of UMDF, and IndirectKmd is the kernel-mode client that
+; plumbs the WDDM display pipeline to this user-mode driver.
+
+[Version]
+PnpLockDown=1
+Signature="$Windows NT$"
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+ClassVer=2.0
+Provider=%ManufacturerName%
+CatalogFile=LibreTabIdd.cat
+DriverVer=12/07/2026,0.1.0.0
+
+[Manufacturer]
+%ManufacturerName%=LibreTab,NT$ARCH$.10.0...22000
+
+[LibreTab.NT$ARCH$.10.0...22000]
+%DeviceName%=LibreTabIdd_Install, Root\LibreTabIdd
+%DeviceName%=LibreTabIdd_Install, LibreTabIdd
+
+[SourceDisksFiles]
+LibreTabIdd.dll=1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+; =================== UMDF device ==================================
+
+[LibreTabIdd_Install.NT]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT
+CopyFiles=LibreTabIdd_CopyFiles
+
+[LibreTabIdd_Install.NT.hw]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.HW
+AddReg=LibreTabIdd_HardwareSettings
+
+[LibreTabIdd_HardwareSettings]
+HKR,, "UpperFilters", %REG_MULTI_SZ%, "IndirectKmd"
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "LibreTabIddGroup"
+
+[LibreTabIdd_Install.NT.Services]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.Services
+
+[LibreTabIdd_Install.NT.Wdf]
+UmdfService=LibreTabIdd,LibreTabIdd_ServiceInstall
+UmdfServiceOrder=LibreTabIdd
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+
+[LibreTabIdd_ServiceInstall]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%12%\UMDF\LibreTabIdd.dll
+UmdfExtensions=IddCx0102
+
+[DestinationDirs]
+LibreTabIdd_CopyFiles=12,UMDF
+
+[LibreTabIdd_CopyFiles]
+LibreTabIdd.dll
+
+; =================== Strings ======================================
+
+[Strings]
+ManufacturerName="LibreTab"
+DiskName="LibreTab Indirect Display Driver"
+DeviceName="LibreTab Virtual Display"
+REG_MULTI_SZ=0x00010000
+REG_SZ=0x00000000

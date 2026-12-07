@@ -149,6 +149,10 @@ vm-dev vm *cmd:
 vm-toolchain vm:
     @bash scripts/vm/toolchain.sh {{ vm }}
 
+# Build/install/check the Windows display driver in the dev VM
+vm-driver vm stage="build":
+    @bash scripts/vm/driver.sh {{ vm }} {{ stage }}
+
 # Freeze a kept setup VM (LIBRETAB_VM_KEEP=1) after fixing provisioning by hand
 vm-freeze vm:
     @bash scripts/vm/freeze.sh {{ vm }}
