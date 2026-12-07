@@ -4,8 +4,10 @@
 # Usage: setup.sh [win11] [--force]
 #
 # Runs the unattended install once, waits for the guest to be provisioned, then
-# shuts it down and freezes the disk + NVRAM as read-only base files. Test runs
-# boot a copy-on-write overlay of those, so they never modify the base.
+# shuts it down and freezes the disk as a read-only base image. Test runs boot a
+# copy-on-write overlay of it, so they never modify the base. The UEFI NVRAM is
+# recreated from the firmware template on every boot; provisioning installs the
+# fallback boot loader that makes that work.
 #
 # This is the only slow step (20-40 minutes). It needs the maintainer-provided
 # Windows 11 ISO path in scripts/vm/local.env; the harness never downloads one.
@@ -38,9 +40,39 @@ ensure_ssh_key
 [ -f "$LIBRETAB_WIN11_ISO" ] ||
     vm_die "Windows 11 ISO not found: $LIBRETAB_WIN11_ISO"
 
+# qemu:///system runs QEMU as the unprivileged `qemu` user, which cannot traverse
+# a 0700 home directory. The maintainer's ISO usually lives under $HOME, so stage
+# a copy in $ISO_DIR (ensure_layout makes it world-traversable). The copy is
+# cached: it is only remade if the source size differs.
+ISO=$ISO_DIR/$(basename "$LIBRETAB_WIN11_ISO")
+if [ "$(readlink -f "$LIBRETAB_WIN11_ISO")" != "$(readlink -f "$ISO")" ]; then
+    if [ ! -f "$ISO" ] || [ "$(stat -c %s "$LIBRETAB_WIN11_ISO")" -ne "$(stat -c %s "$ISO")" ]; then
+        vm_log "staging the Windows ISO into $ISO_DIR (qemu cannot read $LIBRETAB_WIN11_ISO)"
+        cp "$LIBRETAB_WIN11_ISO" "$ISO.part"
+        mv "$ISO.part" "$ISO"
+    fi
+fi
+# libvirt's security manager takes ownership of domain disks (including this
+# ISO) to let the qemu user read them. Only adjust the mode while we still own
+# the file; a re-run must not fail on a libvirt-owned ISO.
+if [ "$(stat -c %u "$ISO")" = "$(id -u)" ]; then
+    chmod 644 "$ISO"
+fi
+
 virsh_cmd list >/dev/null 2>&1 ||
     vm_die "cannot talk to $LIBVIRT_URI; install libvirt, add yourself to the libvirt group and log back in (docs/TESTING.md)"
-virsh_cmd net-info default 2>/dev/null | grep -Eq '^Active:[[:space:]]+yes' ||
+# NetworkManager assumes virbr0 right after libvirtd creates it, so the network
+# can be briefly inactive at startup. Wait a little instead of failing on the
+# first sample.
+network_ok=0
+for _ in $(seq 1 30); do
+    if virsh_cmd net-info default 2>/dev/null | grep -Eq '^Active:[[:space:]]+yes'; then
+        network_ok=1
+        break
+    fi
+    sleep 1
+done
+[ "$network_ok" -eq 1 ] ||
     vm_die "libvirt's default network is not active; run 'sudo virsh net-start default' and 'sudo virsh net-autostart default'"
 
 case "$VM_DIR" in
@@ -57,15 +89,13 @@ case "$VM_DIR" in
 esac
 
 VDISK=$BASE_DIR/$vm-base.qcow2
-BASE_NVRAM=$BASE_DIR/$vm-base.nvram
 BASE_META=$BASE_DIR/$vm-base.meta
-VNVRAM=$BUILD_DIR/$vm-install.nvram
 
-if [ -e "$VDISK" ] || [ -e "$BASE_NVRAM" ]; then
+if [ -e "$VDISK" ]; then
     [ "$force" -eq 1 ] ||
         vm_die "base image already exists ($VDISK); re-run with --force to replace it"
     vm_log "removing the existing base image"
-    rm -f "$VDISK" "$BASE_NVRAM" "$BASE_META"
+    rm -f "$VDISK" "$BASE_META"
 fi
 
 start_run "$vm" setup
@@ -85,7 +115,7 @@ cleanup() {
             virsh_cmd undefine "$INSTALL_DOMAIN" --nvram >/dev/null 2>&1 ||
             virsh_cmd undefine "$INSTALL_DOMAIN" >/dev/null 2>&1 || true
         if [ "$success" -ne 1 ]; then
-            rm -f "$VDISK" "$VNVRAM"
+            rm -f "$VDISK"
         fi
     fi
     # The answer media contains the guest password and the harness public key.
@@ -121,32 +151,48 @@ vm_log "starting the unattended Windows install (this takes 20-40 minutes)"
 virt-install "${VM_COMMON_ARGS[@]}" \
     --name "$INSTALL_DOMAIN" \
     --disk path="$VDISK",format=qcow2,bus=sata \
-    --disk path="$LIBRETAB_WIN11_ISO",device=cdrom,bus=sata \
+    --disk path="$ISO",device=cdrom,bus=sata \
     --disk path="$ANSWER_ISO",device=cdrom,bus=sata \
-    --boot "uefi,loader_secure=no,nvram=$VNVRAM,cdrom,hd" \
+    --boot "uefi,loader_secure=no,cdrom,hd" \
     --tpm backend.type=emulator,backend.version=2.0 \
     >"$RUN_DIR/virt-install.log" 2>&1 ||
     { vm_die "virt-install failed; see $RUN_DIR/virt-install.log"; }
 
-# Windows UEFI media asks "Press any key to boot from CD or DVD". There is no
-# human in front of this VM, so send a harmless Enter for the first minute.
+# Windows UEFI media asks "Press any key to boot from CD or DVD" for a few
+# seconds. There is no human in front of this VM, so answer it. Use an arrow key,
+# not Enter: an arrow satisfies "any key" but cannot press Cancel if a late press
+# lands on Setup's progress screen (B-025). OVMF POST can take 20+ seconds on a
+# cold VM, so keep poking for a full minute.
 vm_log "poking the boot prompt"
 for _ in $(seq 1 30); do
-    virsh_cmd send-key "$INSTALL_DOMAIN" KEY_ENTER >/dev/null 2>&1 || true
+    virsh_cmd send-key "$INSTALL_DOMAIN" KEY_UP >/dev/null 2>&1 || true
     sleep 2
 done
+
+# The first disk is the system disk; the other two are CD-ROMs.
+DISK_TARGET=$(virsh_cmd domblklist "$INSTALL_DOMAIN" --details 2>/dev/null |
+    awk '$2 == "disk" && !found { print $3; found = 1 }')
 
 vm_log "waiting for the installed guest to appear on the network"
 ip=
 deadline=$((SECONDS + 3600))
+boot_deadline=$((SECONDS + 900))
 next_report=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$deadline" ]; do
-    ip=$(virsh_cmd domifaddr "$INSTALL_DOMAIN" --source lease 2>/dev/null |
-        awk '$3 == "ipv4" { split($4, a, "/"); print a[1]; exit }')
+    ip=$(guest_ip "$INSTALL_DOMAIN")
     [ -n "$ip" ] && break
     if ! virsh_cmd domstate "$INSTALL_DOMAIN" 2>/dev/null | grep -q running; then
         virsh_cmd screenshot "$INSTALL_DOMAIN" "$RUN_DIR/install-failure.png" >/dev/null 2>&1 || true
         vm_die "the install VM is no longer running; see $RUN_DIR"
+    fi
+    # Fail fast instead of waiting an hour when the guest never left the boot
+    # prompt: a real install writes far more than 100 MB within a few minutes.
+    if [ "$SECONDS" -ge "$boot_deadline" ]; then
+        alloc=$(disk_allocation "$INSTALL_DOMAIN" "$DISK_TARGET")
+        if [ -z "$alloc" ] || [ "$alloc" -lt 104857600 ]; then
+            virsh_cmd screenshot "$INSTALL_DOMAIN" "$RUN_DIR/install-failure.png" >/dev/null 2>&1 || true
+            vm_die "the installer never started (system disk is ${alloc:-unknown} bytes); see $RUN_DIR"
+        fi
     fi
     if [ "$SECONDS" -ge "$next_report" ]; then
         vm_log "still installing ($((SECONDS / 60)) min); state: $(virsh_cmd domstate "$INSTALL_DOMAIN" 2>/dev/null || echo gone)"
@@ -159,9 +205,14 @@ done
     vm_die "no DHCP lease after 60 minutes; see $RUN_DIR"
 }
 VM_IP=$ip
-vm_log "guest is up at $VM_IP; waiting for sshd"
+# During a fresh install the first lease is usually Windows PE, not the
+# installed OS. wait_for_ssh refreshes the address as the guest reboots.
+vm_log "first DHCP lease at $VM_IP; waiting for sshd on the installed OS"
 
-if ! wait_for_ssh 1800; then
+# Installing the OpenSSH feature can spend 15+ minutes in Windows Update before
+# sshd appears, on top of the OOBE reboots, so allow a full hour here.
+if ! wait_for_ssh 3600; then
+    virsh_cmd screenshot "$INSTALL_DOMAIN" "$RUN_DIR/sshd-failure.png" >/dev/null 2>&1 || true
     vm_die "sshd did not accept the harness key (provisioning failed?); see $RUN_DIR"
 fi
 
@@ -191,17 +242,14 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 [ "$SECONDS" -lt "$deadline" ] || vm_die "guest did not shut down within 5 minutes"
 
-# The NVRAM is only removed by `virsh undefine --nvram`, which the cleanup
-# trap runs, so copy it to its permanent home first.
-cp "$VNVRAM" "$BASE_NVRAM"
-
+# The base is now complete; the NVRAM is not part of it (see uefi fallback).
 {
     echo "created=$(date -Iseconds)"
-    echo "windows_iso=$(basename "$LIBRETAB_WIN11_ISO")"
-    echo "windows_iso_sha256=$(sha256sum "$LIBRETAB_WIN11_ISO" | cut -d' ' -f1)"
+    echo "windows_iso=$(basename "$ISO")"
+    echo "windows_iso_sha256=$(sha256sum "$ISO" | cut -d' ' -f1)"
     grep -E '^(caption|version|build|arch|testsigning)=' "$RUN_DIR/provisioned.txt" || true
 } >"$BASE_META"
-chmod a-w "$VDISK" "$BASE_NVRAM"
+chmod a-w "$VDISK"
 chmod 644 "$BASE_META"
 
 success=1

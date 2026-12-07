@@ -28,6 +28,16 @@ for disk in "${bases[@]}"; do
     printf '  %-8s %6s  %s\n' "$name" "$size" "${created:-unknown}"
 done
 
+shopt -s nullglob
+devs=("$DEV_DIR"/*.qcow2)
+shopt -u nullglob
+if [ "${#devs[@]}" -gt 0 ]; then
+    echo "Dev disks in $DEV_DIR (just vm-dev):"
+    for disk in "${devs[@]}"; do
+        printf '  %-8s %6s\n' "$(basename "$disk" .qcow2)" "$(du -h "$disk" | cut -f1)"
+    done
+fi
+
 running=$(virsh_cmd list --name 2>/dev/null | grep '^libretab-' || true)
 if [ -n "$running" ]; then
     echo "Running harness domains:"

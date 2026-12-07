@@ -133,10 +133,22 @@ vm-list:
 vm-test vm suite:
     @bash scripts/vm/test.sh {{ vm }} {{ suite }}
 
-# Stop a VM and discard its state
-vm-reset vm:
-    @bash scripts/vm/reset.sh {{ vm }}
+# Stop a VM and discard its state (--dev also deletes the dev disk)
+vm-reset vm *args:
+    @bash scripts/vm/reset.sh {{ vm }} {{ args }}
 
 # Run one command in a VM and print its output
 vm-shell vm *cmd:
     @bash scripts/vm/shell.sh {{ vm }} {{ cmd }}
+
+# Boot or reuse a persistent dev VM (installs persist across calls)
+vm-dev vm *cmd:
+    @bash scripts/vm/dev.sh {{ vm }} {{ cmd }}
+
+# Install the driver toolchain (VS Build Tools + SDK + WDK) in the dev VM
+vm-toolchain vm:
+    @bash scripts/vm/toolchain.sh {{ vm }}
+
+# Freeze a kept setup VM (LIBRETAB_VM_KEEP=1) after fixing provisioning by hand
+vm-freeze vm:
+    @bash scripts/vm/freeze.sh {{ vm }}

@@ -7,8 +7,9 @@
 #
 # State lives in $LIBRETAB_VM_DIR (outside the repo):
 #   iso/       install media (the maintainer supplies the Windows ISO)
-#   base/      read-only images, their NVRAM copies and a .meta file
-#   overlays/  throwaway qcow2 overlays and NVRAM copies, one per run
+#   base/      read-only images and a .meta file
+#   overlays/  throwaway qcow2 overlays, one per run
+#   dev/       one persistent overlay per VM for interactive work (just vm-dev)
 #   ssh/       the harness's ed25519 key and the generated guest password
 #   logs/      one directory per run
 #   build/     scratch space for the generated answer ISO
@@ -42,6 +43,7 @@ load_env() {
     ISO_DIR=$VM_DIR/iso
     BASE_DIR=$VM_DIR/base
     OVERLAY_DIR=$VM_DIR/overlays
+    DEV_DIR=$VM_DIR/dev
     SSH_DIR=$VM_DIR/ssh
     LOG_DIR=$VM_DIR/logs
     BUILD_DIR=$VM_DIR/build
@@ -61,11 +63,11 @@ require_tools() {
 virsh_cmd() { virsh --connect "$LIBVIRT_URI" "$@"; }
 
 ensure_layout() {
-    mkdir -p "$VM_DIR" "$ISO_DIR" "$BASE_DIR" "$OVERLAY_DIR" "$SSH_DIR" "$LOG_DIR" "$BUILD_DIR"
+    mkdir -p "$VM_DIR" "$ISO_DIR" "$BASE_DIR" "$OVERLAY_DIR" "$DEV_DIR" "$SSH_DIR" "$LOG_DIR" "$BUILD_DIR"
     # qemu:///system runs QEMU as the unprivileged `qemu` user, so the image
     # directories must stay traversable. The SSH key and the rendered answer
     # files stay private.
-    chmod 755 "$VM_DIR" "$ISO_DIR" "$BASE_DIR" "$OVERLAY_DIR" "$LOG_DIR"
+    chmod 755 "$VM_DIR" "$ISO_DIR" "$BASE_DIR" "$OVERLAY_DIR" "$DEV_DIR" "$LOG_DIR"
     chmod 711 "$BUILD_DIR"
     chmod 700 "$SSH_DIR"
 }
@@ -97,7 +99,6 @@ start_run() {
     stamp=$(date +%Y%m%d-%H%M%S)
     RUN_DIR=$LOG_DIR/$VM_NAME-$SUITE-$stamp
     OVERLAY=$OVERLAY_DIR/$VM_NAME-$SUITE-$stamp.qcow2
-    NVRAM=$OVERLAY_DIR/$VM_NAME-$SUITE-$stamp.nvram
     DOMAIN=libretab-$VM_NAME-$SUITE-$stamp
     mkdir -p "$RUN_DIR"
     : >"$RUN_DIR/known_hosts"
@@ -108,11 +109,23 @@ start_run() {
 # Check that the base image a suite needs exists.
 require_base() {
     BASE_DISK=$BASE_DIR/$VM_NAME-base.qcow2
-    BASE_NVRAM=$BASE_DIR/$VM_NAME-base.nvram
     [ -f "$BASE_DISK" ] ||
         vm_die "no base image $BASE_DISK; run 'just vm-setup $VM_NAME' first"
-    [ -f "$BASE_NVRAM" ] ||
-        vm_die "no base NVRAM $BASE_NVRAM; run 'just vm-setup $VM_NAME' first"
+}
+
+# Paths for a persistent dev VM (just vm-dev). Unlike a test run, the overlay
+# is reused between invocations, so an installed toolchain and built drivers
+# stay put. Keep the domain name stable so the VM can be found again.
+start_dev() {
+    VM_NAME=$1
+    SUITE=dev
+    RUN_DIR=$LOG_DIR/$VM_NAME-dev
+    OVERLAY=$DEV_DIR/$VM_NAME.qcow2
+    DOMAIN=libretab-$VM_NAME-dev
+    mkdir -p "$RUN_DIR"
+    : >"$RUN_DIR/known_hosts"
+    VM_IP=
+    vm_ssh_opts
 }
 
 # Common domain settings, filled by load_env. Disks and boot details are added
@@ -120,14 +133,19 @@ require_base() {
 vm_common_args() {
     VM_COMMON_ARGS=(
         --connect "$LIBVIRT_URI"
-        --memory "$VM_MEMORY_MB" --vcpus "$VM_VCPUS" --cpu host-passthrough
+        # One socket with N cores, not N sockets. Windows client editions are
+        # limited to a single physical socket, and libvirt's default topology
+        # (sockets=N, cores=1) would leave the guest with one usable CPU (B-033).
+        --memory "$VM_MEMORY_MB" --vcpus "$VM_VCPUS,sockets=1,cores=$VM_VCPUS,threads=1" \
+        --cpu host-passthrough
         --machine q35
         --os-variant win11
         --network network=default,model=e1000e
         --graphics vnc,listen=127.0.0.1 --video vga
         --clock hypervclock_present=yes
         # Hyper-V enlightenments cut emulation overhead for a Windows guest.
-        --features hyperv.relaxed=on,hyperv.vapic=on,hyperv.synic=on,hyperv.stimer=on,hyperv.tlbflush=on
+        # virt-install 5.x wants the explicit ".state" suffix on boolean features.
+        --features hyperv.relaxed.state=on,hyperv.vapic.state=on,hyperv.synic.state=on,hyperv.stimer.state=on,hyperv.tlbflush.state=on
         --noautoconsole --wait 0
         --events on_poweroff=destroy,on_reboot=restart,on_crash=destroy
     )
@@ -140,22 +158,45 @@ vm_common_args() {
 # check correctness, not throughput.
 vm_start() {
     qemu-img create -q -f qcow2 -F qcow2 -b "$BASE_DISK" "$OVERLAY"
-    cp "$BASE_NVRAM" "$NVRAM"
     virt-install "${VM_COMMON_ARGS[@]}" \
         --name "$DOMAIN" --import \
         --disk path="$OVERLAY",format=qcow2,bus=sata \
-        --boot "uefi,loader_secure=no,nvram=$NVRAM" \
+        --boot "uefi,loader_secure=no" \
         --tpm backend.type=emulator,backend.version=2.0 \
         >"$RUN_DIR/virt-install.log" 2>&1 ||
         vm_die "virt-install failed; see $RUN_DIR/virt-install.log"
 }
 
-# The guest's IPv4 address from libvirt's DHCP lease table (no guest agent).
+# Boot or reuse a persistent dev overlay. The disk is created from the base only
+# on first use; afterwards it is whatever the last session left behind.
+vm_start_dev() {
+    local state
+    state=$(virsh_cmd domstate "$DOMAIN" 2>/dev/null || true)
+    if [ "$state" = "running" ]; then
+        vm_log "reusing running $DOMAIN"
+        return 0
+    fi
+    if [ -n "$state" ]; then
+        virsh_cmd start "$DOMAIN" >/dev/null ||
+            vm_die "could not start the existing dev domain $DOMAIN"
+        return 0
+    fi
+    if [ ! -f "$OVERLAY" ]; then
+        qemu-img create -q -f qcow2 -F qcow2 -b "$BASE_DISK" "$OVERLAY"
+    fi
+    virt-install "${VM_COMMON_ARGS[@]}" \
+        --name "$DOMAIN" --import \
+        --disk path="$OVERLAY",format=qcow2,bus=sata \
+        --boot "uefi,loader_secure=no" \
+        --tpm backend.type=emulator,backend.version=2.0 \
+        >"$RUN_DIR/virt-install.log" 2>&1 ||
+        vm_die "virt-install failed; see $RUN_DIR/virt-install.log"
+}
+
 wait_for_ip() {
     local deadline=$((SECONDS + ${1:-300})) ip
     while [ "$SECONDS" -lt "$deadline" ]; do
-        ip=$(virsh_cmd domifaddr "$DOMAIN" --source lease 2>/dev/null |
-            awk '$3 == "ipv4" { split($4, a, "/"); print a[1]; exit }')
+        ip=$(guest_ip "$DOMAIN")
         if [ -n "$ip" ]; then
             echo "$ip"
             return 0
@@ -183,14 +224,47 @@ ssh_guest() {
 }
 
 wait_for_ssh() {
-    local deadline=$((SECONDS + ${1:-600}))
+    local deadline=$((SECONDS + ${1:-600})) ip
+    local next_shot=$((SECONDS + 120))
     while [ "$SECONDS" -lt "$deadline" ]; do
-        if ssh_guest 'exit 0' >/dev/null 2>&1; then
-            return 0
+        # Refresh the address every pass: the first DHCP lease often belongs to
+        # Windows PE during a fresh install, and the installed OS may come back
+        # with a different address after its reboots.
+        ip=$(guest_ip "$DOMAIN")
+        if [ -n "$ip" ]; then
+            VM_IP=$ip
+            if ssh_guest 'exit 0' >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+        if [ "$SECONDS" -ge "$next_shot" ]; then
+            virsh_cmd screenshot "$DOMAIN" "$RUN_DIR/wait-$((SECONDS / 60))min.png" >/dev/null 2>&1 || true
+            vm_log "still waiting for sshd at ${VM_IP:-no lease} ($((SECONDS / 60)) min); state: $(virsh_cmd domstate "$DOMAIN" 2>/dev/null || echo gone)"
+            next_shot=$((SECONDS + 120))
         fi
         sleep 5
     done
     return 1
+}
+
+# The guest's IPv4 address from libvirt's DHCP lease table (no guest agent).
+# awk reads the whole stream (no early `exit`) so virsh cannot die of SIGPIPE,
+# which `set -o pipefail` would turn into a fatal error.
+guest_ip() {
+    virsh_cmd domifaddr "$1" --source lease 2>/dev/null |
+        awk '$3 == "ipv4" && !found { split($4, a, "/"); ip = a[1]; found = 1 }
+             END { if (found) print ip }'
+}
+
+# Actual bytes written to a running domain's disk. Used to tell a real install
+# (the disk grows as Windows PE applies the image) from a guest that is still
+# sitting at the boot prompt. `domblkinfo` reports bytes by default; older
+# libvirt has no `--bytes` flag. Return 0 even on failure so a transient query
+# cannot abort the caller under `set -e`.
+disk_allocation() {
+    local dom=$1 target=$2
+    virsh_cmd domblkinfo "$dom" "$target" 2>/dev/null |
+        awk '/Allocation:/ && !found { print $2; found = 1 }' || true
 }
 
 wait_for_provisioned() {
@@ -229,7 +303,7 @@ vm_stop() {
     virsh_cmd undefine "$DOMAIN" --nvram --tpm >/dev/null 2>&1 ||
         virsh_cmd undefine "$DOMAIN" --nvram >/dev/null 2>&1 ||
         virsh_cmd undefine "$DOMAIN" >/dev/null 2>&1 || true
-    rm -f "$OVERLAY" "$NVRAM"
+    rm -f "$OVERLAY"
 }
 
 # Parse "CHECK<TAB>name<TAB>PASS|FAIL<TAB>message" lines into counts and a

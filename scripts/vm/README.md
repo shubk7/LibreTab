@@ -9,8 +9,9 @@ State lives outside the repo, in `$LIBRETAB_VM_DIR` (default `/var/lib/libvirt/i
 | Directory | Contents |
 |---|---|
 | `iso/` | Install media, including the maintainer-provided Windows 11 ISO |
-| `base/` | Read-only base disk + NVRAM and a `.meta` file per guest |
-| `overlays/` | Throwaway qcow2 overlays and NVRAM copies, one per run |
+| `base/` | Read-only base disk and a `.meta` file per guest |
+| `overlays/` | Throwaway qcow2 overlays, one per run |
+| `dev/` | One persistent overlay per guest for interactive work (`just vm-dev`) |
 | `ssh/` | Harness ed25519 key and the guest's random local-account password (mode 0600) |
 | `logs/` | One directory per run: suite output, diagnostics, libvirt logs |
 | `build/` | Scratch space for the generated answer ISO (removed afterwards) |
@@ -20,10 +21,13 @@ State lives outside the repo, in `$LIBRETAB_VM_DIR` (default `/var/lib/libvirt/i
 | Script | Behavior |
 |---|---|
 | `lib.sh` | Shared helpers: environment, domain definition, SSH, check parsing, JSON output |
-| `setup.sh <vm>` | Unattended install, provisioning, then freeze disk + NVRAM as the base image |
+| `setup.sh <vm>` | Unattended install, provisioning, then freeze the disk as the base image |
+| `freeze.sh <vm>` | Recovery: verify a kept setup VM, shut it down and freeze its disk |
+| `dev.sh <vm> [cmd]` | Boot or reuse a persistent dev overlay for driver work |
+| `toolchain.sh <vm>` | Install VS Build Tools + SDK + WDK in the dev VM |
 | `test.sh <vm> <suite>` | Boot an overlay, wait for SSH, run the suite, collect diagnostics, print JSON, destroy everything |
 | `shell.sh <vm> <cmd...>` | Boot an overlay, run one command, print its output. `LIBRETAB_VM_KEEP=1` leaves the domain running |
-| `reset.sh <vm>` | Destroy any harness domains for the guest and delete its overlays |
+| `reset.sh <vm>` | Destroy any harness domains for the guest and delete its overlays (`--dev` also drops the dev disk) |
 | `list.sh` | List base images and running harness domains; succeeds when nothing is set up |
 
 Suites live in `suites/<vm>/<suite>.ps1` (Windows) or `.sh` (Linux) and print one line per check:

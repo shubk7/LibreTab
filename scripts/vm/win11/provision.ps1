@@ -20,29 +20,45 @@ function Write-Step([string]$text) {
     Write-Output "[provision] $text"
 }
 
-try {
-    Write-Step 'waiting for the OpenSSH Server capability (retries for network)'
-    $capability = 'OpenSSH.Server~~~~0.0.1.0'
-    $installed = $false
-    for ($i = 1; $i -le 40; $i++) {
-        try {
-            $state = (Get-WindowsCapability -Online -Name $capability).State
-            if ($state -eq 'Installed') {
-                $installed = $true
-                break
-            }
-            Add-WindowsCapability -Online -Name $capability | Out-Null
-            if ((Get-WindowsCapability -Online -Name $capability).State -eq 'Installed') {
-                $installed = $true
-                break
-            }
-        } catch {
-            Write-Host "attempt $i failed: $($_.Exception.Message)"
-        }
-        Start-Sleep -Seconds 15
+# Create a registry key only when it is missing. Do NOT use `New-Item -Force`
+# here: on Windows PowerShell 5.1 that deletes and recreates an existing key and
+# fails with "Cannot delete a subkey tree because the subkey does not exist"
+# (B-031). Most of these keys already exist on Windows 11.
+function Ensure-Key([string]$path) {
+    if (-not (Test-Path $path)) {
+        New-Item -Path $path -Force | Out-Null
     }
-    if (-not $installed) {
-        throw 'OpenSSH.Server could not be installed (no Windows Update access?)'
+}
+
+try {
+    # Keep the console readable while the long capability download runs. This is
+    # also part of the repeatable-test tuning, but it must happen first: the
+    # guest would otherwise blank the screen for the whole install.
+    & powercfg.exe /hibernate off
+    foreach ($setting in 'standby-timeout-ac', 'monitor-timeout-ac', 'disk-timeout-ac') {
+        & powercfg.exe /change $setting 0
+    }
+
+    Write-Step 'installing the OpenSSH Server capability (this can take 15+ minutes)'
+    $capability = 'OpenSSH.Server~~~~0.0.1.0'
+    $sshd = Join-Path $env:SystemRoot 'System32\OpenSSH\sshd.exe'
+    if (-not (Test-Path $sshd)) {
+        # Run the install in its own process. DISM allows only one online session
+        # at a time, and calling Add-WindowsCapability repeatedly in one process
+        # (for example in a retry loop that also calls Get-WindowsCapability)
+        # leaves a stale session behind, after which every attempt fails fast.
+        # A fresh process with a single call is what actually works; it also
+        # keeps the progress output away from this transcript.
+        $capLog = Join-Path $env:TEMP 'openssh-capability.log'
+        $inner = "Add-WindowsCapability -Online -Name '$capability' *> '$capLog'"
+        $proc = Start-Process -FilePath 'powershell.exe' `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $inner `
+            -Wait -PassThru -NoNewWindow
+        if ($proc.ExitCode -ne 0 -or -not (Test-Path $sshd)) {
+            $detail = if (Test-Path $capLog) { Get-Content $capLog -Raw } else { '(no log)' }
+            throw "OpenSSH.Server install failed (exit $($proc.ExitCode)): $detail"
+        }
+        Write-Step "capability install finished (ssh: $(Test-Path $sshd))"
     }
 
     Write-Step 'configuring sshd'
@@ -50,9 +66,23 @@ try {
     Start-Service sshd
     Restart-Service sshd
 
-    if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
+    # The libvirt NIC comes up as an unidentified network, which Windows
+    # classifies as Public. The inbox OpenSSH firewall rule is Private-only, so
+    # leave it alone and traffic to port 22 is dropped (B-030). Trust the
+    # harness network and widen the rule to every profile.
+    $profiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)
+    if ($profiles.Count -gt 0) {
+        $profiles | Set-NetConnectionProfile -NetworkCategory Private
+    } else {
+        Write-Step 'no network profile yet; widening the firewall rule anyway'
+    }
+    $sshRule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+    if ($sshRule) {
+        Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Enabled True -Profile Any
+    } else {
         New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' `
-            -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+            -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 `
+            -Profile Any | Out-Null
     }
 
     Write-Step 'authorizing the harness key'
@@ -67,34 +97,65 @@ try {
     # Administrators may only be readable by SYSTEM and Administrators, or
     # sshd refuses the file. Well-known SIDs keep this locale-independent.
     & icacls.exe $keyFile /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls failed to lock down $keyFile (exit $LASTEXITCODE)"
+    }
 
     $sshdConfig = Join-Path $keyDir 'sshd_config'
     (Get-Content $sshdConfig) -replace '^\s*#?\s*PasswordAuthentication\s+.*', 'PasswordAuthentication no' |
         Set-Content -Path $sshdConfig -Encoding ascii
     Restart-Service sshd
 
+    Ensure-Key 'HKLM:\SOFTWARE\OpenSSH'
     New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell `
         -Value 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' `
         -PropertyType String -Force | Out-Null
 
-    Write-Step 'tuning the VM for repeatable tests'
-    # No suspend/hibernate/fast startup: a cloned base image must boot the same
-    # way every run, and the guest is headless.
-    & powercfg.exe /hibernate off
-    foreach ($setting in 'standby-timeout-ac', 'monitor-timeout-ac', 'disk-timeout-ac') {
-        & powercfg.exe /change $setting 0
+    # Let a fresh NVRAM boot this Windows. libvirt chowns an NVRAM file to the
+    # qemu user, so the harness cannot copy it for throwaway clones (B-032).
+    # OVMF's fallback path is \EFI\BOOT\BOOTX64.EFI on the EFI system partition.
+    Write-Step 'installing the UEFI fallback boot loader'
+    $esp = 'S:'
+    $mounted = $false
+    try {
+        & mountvol.exe "$esp" /s | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "mountvol failed with exit $LASTEXITCODE"
+        }
+        $mounted = $true
+        $bootMgr = Join-Path $esp 'EFI\Microsoft\Boot\bootmgfw.efi'
+        if (-not (Test-Path $bootMgr)) {
+            throw "not found: $bootMgr"
+        }
+        $fallbackDir = Join-Path $esp 'EFI\Boot'
+        New-Item -ItemType Directory -Force -Path $fallbackDir | Out-Null
+        Copy-Item -Force $bootMgr (Join-Path $fallbackDir 'bootx64.efi')
+    } finally {
+        if ($mounted) {
+            & mountvol.exe "$esp" /d | Out-Null
+        }
     }
+
+    Write-Step 'tuning the VM for repeatable tests'
     # Device encryption would bind the volume to this run's fresh TPM state.
-    New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker' -Force | Out-Null
+    Ensure-Key 'HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker'
     New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker' `
         -Name PreventDeviceEncryption -PropertyType DWord -Value 1 -Force | Out-Null
+    # The harness installs drivers (pnputil) and changes boot settings over SSH,
+    # both of which need an elevated token. OpenSSH normally hands local
+    # administrators a high-integrity token, but disable remote UAC filtering as
+    # well so a filtered token can never block a driver test.
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' `
+        -Name LocalAccountTokenFilterPolicy -PropertyType DWord -Value 1 -Force | Out-Null
     # Windows Update must not install drivers over the one under test, nor
     # reboot the VM in the middle of a run.
-    New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Force | Out-Null
+    Ensure-Key 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
     New-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' `
         -Name NoAutoUpdate -PropertyType DWord -Value 1 -Force | Out-Null
+    Ensure-Key 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching'
     New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' `
         -Name SearchOrderConfig -PropertyType DWord -Value 0 -Force | Out-Null
+    Ensure-Key 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
     New-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' `
         -Name ExcludeWUDriversInQualityUpdate -PropertyType DWord -Value 1 -Force | Out-Null
 

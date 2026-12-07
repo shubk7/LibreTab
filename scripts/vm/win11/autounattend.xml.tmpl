@@ -67,25 +67,28 @@
           <DiskID>0</DiskID>
           <WillWipeDisk>true</WillWipeDisk>
           <CreatePartitions>
-            <Partition wcm:action="add">
+            <CreatePartition wcm:action="add">
               <Order>1</Order><Type>EFI</Type><Size>260</Size>
-            </Partition>
-            <Partition wcm:action="add">
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
               <Order>2</Order><Type>MSR</Type><Size>16</Size>
-            </Partition>
-            <Partition wcm:action="add">
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
               <Order>3</Order><Type>Primary</Type><Extend>true</Extend>
-            </Partition>
+            </CreatePartition>
           </CreatePartitions>
           <ModifyPartitions>
-            <Partition wcm:action="add">
+            <ModifyPartition wcm:action="add">
               <Order>1</Order><PartitionID>1</PartitionID>
               <Format>FAT32</Format><Label>System</Label>
-            </Partition>
-            <Partition wcm:action="add">
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>2</Order><PartitionID>2</PartitionID>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
               <Order>3</Order><PartitionID>3</PartitionID>
               <Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter>
-            </Partition>
+            </ModifyPartition>
           </ModifyPartitions>
         </Disk>
         <WillShowUI>OnError</WillShowUI>
@@ -108,6 +111,12 @@
         <AcceptEula>true</AcceptEula>
         <FullName>LibreTab</FullName>
         <Organization>LibreTab</Organization>
+        <!-- No product key (the VM stays unactivated), but this is required:
+             without WillShowUI=Never, Setup still shows the product-key page
+             even when the rest of the answer file is applied. -->
+        <ProductKey>
+          <WillShowUI>Never</WillShowUI>
+        </ProductKey>
       </UserData>
     </component>
   </settings>

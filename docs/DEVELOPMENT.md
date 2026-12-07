@@ -57,7 +57,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just ci` | Everything CI runs. Run before every push |
 | `just bench` | Real-hardware benchmarks (stub for now) |
 | `just dist` | Build the Linux release bundle into `dist/` (Windows `.zip` still to come) |
-| `just vm-setup <vm>` / `vm-list` / `vm-test <vm> <suite>` / `vm-reset <vm>` / `vm-shell <vm> <cmd>` | VM harness (see `docs/TESTING.md`; only `win11` is set up so far) |
+| `just vm-setup <vm>` / `vm-list` / `vm-test <vm> <suite>` / `vm-reset <vm>` / `vm-shell <vm> <cmd>` / `vm-dev <vm> [cmd]` / `vm-toolchain <vm>` / `vm-freeze <vm>` | VM harness (see `docs/TESTING.md`; only `win11` is set up so far). `vm-dev` is a persistent guest for driver work; `vm-freeze` recovers a kept setup VM |
 
 Keep this table in sync with the `justfile`. Scripts live under `scripts/`.
 

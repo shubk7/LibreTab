@@ -64,7 +64,7 @@ Not testable in VMs: hardware encode/decode, real latency, USB/AOA, real pen beh
 
 libvirt (`qemu:///system`) + QEMU/KVM. Each VM has a **clean base image** (qcow2, never modified after provisioning). Every run:
 
-1. Create a throwaway overlay on the base image (`qemu-img create -f qcow2 -b <base> -F qcow2 <overlay>`), plus fresh UEFI NVRAM and TPM state copies where needed.
+1. Create a throwaway overlay on the base image (`qemu-img create -f qcow2 -b <base> -F qcow2 <overlay>`), plus fresh UEFI NVRAM and TPM state where needed.
 2. Define and start a **transient** domain (`virsh create`) from an XML template in `scripts/vm/`.
 3. Wait for SSH, copy build artifacts in, run the suite, collect logs.
 4. Destroy the domain and delete the overlay, always (also on failure or timeout).
@@ -105,9 +105,13 @@ Recipes (see the runbook below; `win11` is the only guest implemented so far):
 just vm-setup <vm>                 # install the base image once (slow)
 just vm-list
 just vm-test <vm> <suite>
-just vm-reset <vm>
-just vm-shell <vm> <command>      # run one command in the guest and print its output
+just vm-reset <vm>                 # stop throwaway runs; add --dev to drop the dev disk
+just vm-shell <vm> <command>       # run one command in a throwaway guest
+just vm-dev <vm> [command]        # persistent dev guest: installs and builds stay
+just vm-toolchain <vm>            # install VS Build Tools + SDK + WDK in the dev guest
 ```
+
+`vm-test` and `vm-shell` always boot a throwaway overlay and delete it afterwards. `vm-dev` instead keeps one overlay per VM in `$LIBRETAB_VM_DIR/dev/`, so a driver toolchain, a built `.sys` file or a debugger setting survives between calls; the base image is still never modified. Use it for interactive driver work, and `vm-test` for anything that must be reproducible.
 
 #### VM setup runbook (for the agent)
 
@@ -125,9 +129,9 @@ Steps:
 2. **Enable libvirt (sudo).** Enable `libvirtd.socket` and `virtlogd.socket`, start and autostart the `default` network, and add yourself to the `libvirt` group. Log out and back in; then `virsh -c qemu:///system list --all` must work without sudo. Also create the state directory with `sudo install -d -m 0755 -o "$USER" -g "$(id -gn)" /var/lib/libvirt/images/libretab` (0755 so the `qemu` user can traverse it).
 3. **Configure the harness.** Copy `scripts/vm/local.env.example` to `scripts/vm/local.env` (gitignored) and set `LIBRETAB_WIN11_ISO` to the maintainer-provided Windows 11 ISO. The scripts create the rest of the layout and a dedicated ed25519 key on first use.
 4. **Linux KDE guest.** Start from the official Arch Linux cloud image (qcow2) and a cloud-init seed ISO (user, SSH key). Provision: Plasma with SDDM autologin into a Wayland session, `sshd`, kernel headers, DKMS, `evdi-dkms` and `v4l2loopback-dkms` (the AUR build may need a helper inside the guest), runtime libraries for the host binaries. Smoke-check that the Plasma Wayland session is running and `/dev/dri` exists, then power off and mark the image read-only. Name: `kde`. **Not implemented yet**; `just vm-setup` currently accepts `win11` only.
-5. **Windows 11 guest.** `just vm-setup win11` (20-40 minutes) does it end to end: UEFI (OVMF) **without Secure Boot** and a software TPM 2.0 via `swtpm`; an unattended install from an answer ISO generated from `scripts/vm/win11/autounattend.xml.tmpl` with a random local-account password kept only in `$LIBRETAB_VM_DIR/ssh/`; SATA/e1000e hardware; `bcdedit /set testsigning on`; VBS/HVCI and Windows Update automatic installs disabled. `scripts/vm/win11/provision.ps1` installs the OpenSSH server, authorizes the harness key (password auth is disabled), writes `C:\vm-provisioned.txt` and the setup script waits for it before shutting the guest down and freezing the disk + NVRAM read-only. Unactivated Windows is fine for testing; licensing is the maintainer's responsibility. The script also pokes Enter at the UEFI boot prompt, because there is no human at the console.
+5. **Windows 11 guest.** `just vm-setup win11` (20-40 minutes) does it end to end: UEFI (OVMF) **without Secure Boot** and a software TPM 2.0 via `swtpm`; an unattended install from an answer ISO generated from `scripts/vm/win11/autounattend.xml.tmpl` with a random local-account password kept only in `$LIBRETAB_VM_DIR/ssh/`; SATA/e1000e hardware; `bcdedit /set testsigning on`; VBS/HVCI and Windows Update automatic installs disabled. `scripts/vm/win11/provision.ps1` installs the OpenSSH server, authorizes the harness key (password auth is disabled), installs the UEFI fallback boot loader, writes `C:\vm-provisioned.txt` and the setup script waits for it before shutting the guest down and freezing the disk read-only. Test and dev runs get a fresh NVRAM from the firmware template: the fallback loader (`\EFI\BOOT\BOOTX64.EFI` on the ESP) is what lets Windows boot without a saved NVRAM boot entry, because libvirt owns that file and the harness cannot copy it (B-032). The OpenSSH server is a Windows Update on-demand feature and its install can spend 15+ minutes downloading, so provisioning runs it once in an isolated process and the SSH wait allows a full hour. Provisioning also sets the network profile to Private and widens the OpenSSH firewall rule to every profile, because a libvirt NIC is classified as Public (B-030). Unactivated Windows is fine for testing; licensing is the maintainer's responsibility. The script also pokes an arrow key at the UEFI boot prompt, because there is no human at the console and an arrow satisfies the prompt without being able to press Setup's Cancel button.
 6. **Android emulator.** With the Android SDK `cmdline-tools`: `sdkmanager` for `emulator`, `platform-tools` and an x86_64 system image, `avdmanager` to create a tablet-like AVD, run headless with KVM. Wrap in `scripts/android/` and add `just` recipes when needed. **Not implemented yet.**
-7. **Suites.** Live in `scripts/vm/suites/<vm>/<suite>.ps1` (Windows) or `.sh` (Linux). A suite prints `CHECK<TAB>name<TAB>PASS|FAIL<TAB>message`; `test.sh` turns those into the JSON result. `win11/smoke.ps1` checks the guest is ready to build and load a test-signed IddCx driver (Windows 11, 64-bit, test signing, Secure Boot off, VBS off, TPM ready, sshd, admin, IddCx/WUDF present, `pnputil`, disk space). Driver-install and monitor-enumeration checks belong in a suite added with the S4 driver.
+7. **Suites.** Live in `scripts/vm/suites/<vm>/<suite>.ps1` (Windows) or `.sh` (Linux). A suite prints `CHECK<TAB>name<TAB>PASS|FAIL<TAB>message`; `test.sh` turns those into the JSON result. `win11/smoke.ps1` checks the guest is ready to build and load a test-signed IddCx driver (Windows 11, 64-bit, test signing, Secure Boot off, VBS off, TPM ready, sshd, administrator with a high-integrity token, IddCx/WUDF present, `pnputil`, disk space). Driver-install and monitor-enumeration checks belong in a suite added with the S4 driver.
 8. **Validate.** Run `just vm-test win11 smoke` twice. Both runs must behave identically, and afterwards `virsh list --all` and `$LIBRETAB_VM_DIR/overlays` must be empty. Use `LIBRETAB_VM_KEEP=1 just vm-test ...` to leave a failing domain running for inspection. Fix harness bugs, log them in BUGS.md, and update `docs/DEVELOPMENT.md` and the `justfile` table.
 
 ### Tier 3: measurement on real hardware

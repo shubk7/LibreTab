@@ -26,7 +26,10 @@ Check 'memory' ($computer.TotalPhysicalMemory -ge 4GB) "$([math]::Round($compute
 
 # Test signing must be on and take effect at boot, or no development driver
 # can load. The setting is made in the answer file's specialize pass.
-Check 'test_signing' (($bcd -match 'testsigning\s+Yes').Count -gt 0) `
+# Use the -match result directly: a scalar's .Count is 1 even for $false, so
+# "($x -match ...).Count -gt 0" would always pass.
+$testSigning = [bool]($bcd -match 'testsigning\s+Yes')
+Check 'test_signing' $testSigning `
     (($bcd -split "`n" | Select-String 'testsigning').Line -join '; ')
 
 # Secure Boot and VBS/HVCI would reject a test-signed driver.
@@ -54,6 +57,13 @@ Check 'sshd_running' ($null -ne $sshd -and $sshd.Status -eq 'Running') `
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
 ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Check 'admin_user' $isAdmin "user $env:USERNAME administrator: $isAdmin"
+
+# Being in Administrators is not enough: a UAC-filtered (medium-integrity) token
+# cannot install a driver. SSH normally yields a high-integrity token; check the
+# integrity level explicitly so a driver test never fails for this reason.
+$whoami = & whoami.exe /groups 2>&1 | Out-String
+$elevated = [bool]($whoami -match 'S-1-16-12288|S-1-16-16384')
+Check 'token_elevated' $elevated "high-integrity token: $elevated"
 
 # IddCx is a UMDF class extension; WudfRd is the reflector driver that hosts
 # it. Both must exist before a minimal IddCx driver can load.

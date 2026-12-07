@@ -38,8 +38,177 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-017 | fixed | testing | Linux (KDE) | Spike S7's `LD_LIBRARY_PATH` recipe never loaded the patched `libkwin`, so the "patched" CPU run measured stock KWin | `ff71007` |
 | B-018 | fixed | display | Linux (KDE), Intel GPU | With the evdi output rendered on the Intel GPU, evdi hands out `ABGR8888` (RGBA byte order) and the capture path rejected it, so the output stayed dead | `5fb1bf1` |
 | B-019 | fixed | testing | Linux (KDE) | Spike S7's CPU script reported numbers while KWin had rejected the mirror, because it trusted `kscreen-doctor`'s queued-request success and never read the configuration back | `a1b73b2` |
+| B-020 | fixed | testing (VM) | Windows 11 | `virt-install` 5.1 rejected the harness's `--features hyperv.*=on` options, so the unattended install never started | this commit |
+| B-021 | fixed | testing (VM) | Windows 11 | `qemu:///system` could not open the Windows ISO under `/home`, because the `qemu` user cannot traverse a 0700 home directory | this commit |
+| B-022 | fixed | testing (VM) | Windows 11 | The smoke suite's `test_signing` check always passed: `($bcd -match ...).Count` is 1 even when the match is `$false` | this commit |
+| B-023 | fixed | testing (VM) | Windows 11 | The unattended install stalled on the interactive product-key page because the answer file's `UserData` lacked a `ProductKey`/`WillShowUI` block | this commit |
+| B-024 | fixed | testing (VM) | Windows 11 | Re-running setup failed at `chmod` on the staged ISO because libvirt's security manager had changed its ownership to `libvirt-qemu` | this commit |
+| B-025 | fixed | testing (VM) | Windows 11 | The boot-prompt Enter pokes ran for 60 s and a late one pressed Cancel on the setup progress screen, stalling the install at 21% behind a quit dialog | this commit |
+| B-026 | fixed | testing (VM) | Windows 11 | The answer file used `<Partition>` instead of `<CreatePartition>`/`<ModifyPartition>`, so Setup ignored `DiskConfiguration` and showed the manual disk screen | this commit |
+| B-027 | fixed | testing (VM) | Windows 11 | Provisioning looped `Add-WindowsCapability` in one process, leaving a stale DISM session so every retry failed and sshd never appeared | this commit |
+| B-028 | fixed | testing (VM) | Windows 11 | The 16 s boot-prompt poke missed the CD prompt on a cold VM, so Setup never booted and the harness waited 60 minutes for a lease | this commit |
+| B-029 | fixed | testing (VM) | Linux host | `awk ... exit` in the lease/disk pipelines closed the pipe early, so `pipefail` killed the harness with SIGPIPE (141) | this commit |
+| B-030 | fixed | testing (VM) | Windows 11 | The inbox OpenSSH firewall rule is Private-only and the libvirt NIC is Public, so inbound SSH was dropped | this commit |
+| B-031 | fixed | testing (VM) | Windows 11 | `New-Item -Force` on the existing `BitLocker` registry key aborted provisioning with "Cannot delete a subkey tree..." | this commit |
+| B-032 | fixed | testing (VM) | Windows 11 | libvirt chowns the UEFI NVRAM to `libvirt-qemu`, so the harness could not copy it for the base image | this commit |
+| B-033 | fixed | testing (VM) | Windows 11 | libvirt's default topology was `sockets=4,cores=1`; Windows client uses one socket, so the guest had 1 usable CPU | this commit |
 
 ## Entries
+
+### B-033: Windows saw one CPU because the vCPUs were four sockets
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, the first passing `just vm-test win11 smoke` run reported `cpu_count FAIL: 1 logical processors` while `virsh vcpuinfo` showed four running vCPUs.
+- Symptom: `Get-CimInstance Win32_ComputerSystem` reported `NumberOfLogicalProcessors = 1`, and the smoke suite failed its CPU check.
+- Root cause: `virt-install --vcpus 4` on this libvirt produced `-smp 4,sockets=4,cores=1,threads=1`. Windows client editions are licensed for one physical socket, so the guest used one socket = one core.
+- Fix: pass `--vcpus "$VM_VCPUS,sockets=1,cores=$VM_VCPUS,threads=1"` in `vm_common_args`.
+- Regression test: the `cpu_count` check in `win11/smoke.ps1` now passes with 4; verified with a dedicated domain before changing the harness.
+- Notes: booting without the Hyper-V enlightenments still showed 1 CPU, which ruled them out and pointed at the topology.
+
+### B-032: The harness could not read the libvirt-owned UEFI NVRAM
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, freezing the first working base image: `cp: cannot open .../win11-install.nvram: Permission denied`.
+- Symptom: `just vm-freeze` (and the same step in `setup.sh`) failed after shutting the guest down; the NVRAM file was `-rw------- libvirt-qemu`.
+- Root cause: libvirt's security manager chowns domain NVRAM files to the unprivileged qemu user, so the harness cannot copy one into `base/`.
+- Fix: stop copying NVRAM at all. Provisioning copies `\EFI\Microsoft\Boot\bootmgfw.efi` to the UEFI fallback path `\EFI\BOOT\BOOTX64.EFI` on the ESP, so a fresh NVRAM from the firmware template boots Windows. Test and dev domains now start with `--boot uefi,loader_secure=no` and no `nvram=` file.
+- Regression test: a domain booted with no NVRAM reached SSH in 30 s, then `just vm-test win11 smoke` passed twice.
+- Notes: this also removes a whole class of "stale NVRAM" failures and makes the base image a single file.
+
+### B-031: `New-Item -Force` on an existing registry key aborted provisioning
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, `just vm-setup win11`: the guest reached the desktop, sshd was installed, then provisioning stopped with `Cannot delete a subkey tree because the subkey does not exist`.
+- Symptom: `C:\vm-provision-failed.txt` and the transcript pointed at the first tuning command; `C:\vm-provisioned.txt` was never written.
+- Root cause: Windows PowerShell 5.1's registry provider implements `New-Item -Force` on an existing key by deleting and recreating it, and `HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker` already exists, so the delete-and-recreate failed.
+- Fix: add an `Ensure-Key` helper that calls `New-Item` only when `Test-Path` is false, and use it for every key the tuning writes.
+- Regression test: the corrected provisioning script ran to "done" in the kept VM and the marker appeared; the subsequent smoke runs pass.
+- Notes: `New-ItemProperty -Force` is fine; only `New-Item -Force` has this behaviour.
+
+### B-030: The OpenSSH firewall rule only covered the Private profile
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, `just vm-setup win11` waited an hour for SSH even though `sshd` was running and listening on `0.0.0.0:22`.
+- Symptom: from the host, the guest answered ARP but TCP 22 timed out; in the guest, `Get-NetConnectionProfile` showed `NetworkCategory: Public` while the `OpenSSH-Server-In-TCP` rule had `Profile: Private`.
+- Root cause: libvirt's NIC has no domain/network identity, so Windows classifies it as Public, and the inbox OpenSSH rule only allows the Private profile. The old provisioning code skipped creating a rule because one with that name already existed.
+- Fix: set the harness network profile to Private and widen the existing rule with `Set-NetFirewallRule ... -Profile Any` (or create it with `-Profile Any`).
+- Regression test: `just vm-test win11 smoke` connects and passes twice; the run's SSH wait succeeds in seconds.
+- Notes: the old code's `if (-not (Get-NetFirewallRule ...))` check made this invisible: a rule existed, just not for the active profile.
+
+### B-029: `awk ... exit` killed the harness with SIGPIPE under pipefail
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Linux host
+- Found: 2026-12-07, the boot diagnostic exited immediately with status 141 after the answer ISO was built.
+- Symptom: the script stopped at `DISK_TARGET=$(virsh domblklist ... | awk '... { print $3; exit }')` and nothing after it ran.
+- Root cause: `awk`'s `exit` closes the read end while `virsh` is still writing. `virsh` dies of SIGPIPE, and `set -o pipefail` turns that into a fatal 141.
+- Fix: read the whole stream with a `!found` flag instead of `exit` in the disk-target and `disk_allocation` pipelines, and add a shared `guest_ip` helper used by `wait_for_ip`, `wait_for_ssh` and `setup.sh`.
+- Regression test: none automated; the boot diagnostic and the full setup run exercise these paths.
+- Notes: `wait_for_ip` and `wait_for_ssh` already used the `exit` pattern and only worked because the small output sometimes fit in the pipe buffer before `awk` closed it; the fix makes that deterministic. The first version of `disk_allocation` also passed `--bytes`, which this libvirt does not have; `domblkinfo` reports bytes by default.
+
+### B-028: The short boot-prompt poke missed the CD prompt on a cold VM
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, `just vm-setup win11` after the B-027 fix: no DHCP lease after 60 minutes.
+- Symptom: the cleanup screenshot showed "Press any key to boot from CD or DVD......" followed by `BdsDxe: No bootable option or device was found`, so the installer never booted.
+- Root cause: OVMF POST on a cold VM took longer than B-025's 16 s Enter window, so no key arrived while the CD prompt was up; the prompt timed out and firmware fell through to the empty disk.
+- Fix: answer the prompt with an arrow key for a full minute. An arrow satisfies "any key" but cannot press Cancel on Setup's progress screen, so the longer window is safe and supersedes B-025's short Enter window. The DHCP wait also fails fast at 15 minutes when the system disk has not grown past 100 MB.
+- Regression test: none automated; a short diagnostic (screenshots plus `virsh domblkinfo`) and then the full `just vm-setup win11` are the check.
+- Notes: `virsh domblkinfo <domain> <target> --bytes` reports the qcow2 allocation, which distinguishes a real install from a guest still sitting at the boot prompt.
+
+### B-027: The provisioning retry loop aborted the OpenSSH feature install
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-07, `just vm-setup win11` with `LIBRETAB_VM_KEEP=1`: the guest reached the desktop and `provision.ps1` ran for 46 minutes, but sshd never appeared.
+- Symptom: the transcript showed only the first step, "waiting for the OpenSSH Server capability", with no "attempt N failed" lines, and `C:\Windows\System32\OpenSSH\sshd.exe` was absent after 40 iterations.
+- Evidence: `wait-18min.png` showed the script still in the capability loop; the CBS log showed `FCAcquirerWUClient: WULib DownloadProgress: [100 / 100]`; a single elevated `Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0` in a fresh process installed it in ~15 minutes (`Online: True`, `RestartNeeded: False`, `sshd.exe` present).
+- Root cause: DISM permits one online session at a time. The loop called `Get-WindowsCapability` and `Add-WindowsCapability` repeatedly in the same process; after the first attempt the session was left stale, so each subsequent `Add-WindowsCapability` returned a non-terminating error in about a minute and the `catch` never ran (hence no log lines). DNS, HTTPS and Windows Update access worked throughout.
+- Fix: check for `sshd.exe` and run a single `Add-WindowsCapability` in an isolated child PowerShell process with its output redirected to a log, then fail with that log if the binary is still missing.
+- Regression test: none automated; the VM harness is not run in CI. The end-to-end check is a clean `just vm-setup win11` followed by two `just vm-test win11 smoke` runs.
+- Notes: the base image is built once and frozen, so the 15-minute Windows Update download is a one-time cost per base rebuild. If Windows Update is ever unavailable, the next step is an offline OpenSSH-Win64 package on the answer media.
+
+### B-026: Invalid partition element names made Setup show the disk screen
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-06, after B-023/B-025: the install reached "Select location to install Windows 11" with Disk 0 unallocated, meaning `DiskConfiguration` was not applied.
+- Symptom: the answer file's language and product-key settings applied, but Setup fell back to the manual disk screen. The earlier 60 s run only got past it because stray Enters clicked Next, then reached 21% before another Enter hit Cancel (B-025).
+- Root cause: `CreatePartitions` and `ModifyPartitions` used a `<Partition>` child. The schema element names are `<CreatePartition>` and `<ModifyPartition>`, so the disk section was invalid and Setup ignored it (with `WillShowUI=OnError`, it showed the UI).
+- Fix: use the correct element names, and add the MSR `ModifyPartition` entry (no format) so the modification order is 1, 2, 3, matching Microsoft's UEFI/GPT example.
+- Regression test: none automated; the VM harness is not run in CI. The short diagnostic run (screenshots every 20 s) and then a full `just vm-setup win11` are the check.
+- Notes: the rendered XML parses and contains three `CreatePartition` and three `ModifyPartition` elements. This was the actual cause of the earlier 60-minute stalls; B-023/B-025 were real but secondary.
+
+### B-025: Late boot-prompt Enters cancelled the install
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-06, third `just vm-setup win11` attempt: no DHCP lease after 60 min; `install-failure.png` showed "Installing Windows 11, 21% complete" with an "Are you sure you want to quit?" dialog.
+- Symptom: the install started (the answer file now works) but stopped at 21% behind a modal Cancel confirmation.
+- Root cause: `setup.sh` sent `KEY_ENTER` every 2 s for 60 s to answer the media's "Press any key to boot from CD or DVD" prompt. Once Windows PE had loaded, a later Enter pressed the progress screen's Cancel button.
+- Fix: send Enter for only ~16 s (8 presses), which covers the boot prompt and stops long before the setup UI appears.
+- Regression test: none automated; the next `just vm-setup win11` run is the check.
+- Notes: the boot prompt waits only a few seconds after QEMU's short UEFI POST, so a brief poke is sufficient. A future improvement would stop poking as soon as the base disk starts growing, but the fixed window is simpler and adequate. **Superseded by B-028**: on a cold VM the 16 s window can miss the prompt entirely; an arrow key for a full minute is both long enough and safe, because an arrow cannot press Cancel.
+
+### B-024: A second setup run failed chmod on the libvirt-owned ISO
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest on Linux host
+- Found: 2026-12-06, re-running `just vm-setup win11` after B-023.
+- Symptom: `chmod: changing permissions of '...Windows11...iso': Operation not permitted`, then the recipe exited with status 1 before starting the install.
+- Root cause: libvirt's dynamic ownership (`libvirt-qemu:libvirt-qemu`) is applied to domain disks, including the staged ISO, after the first launch. `scripts/vm/setup.sh` then ran an unconditional `chmod 644` as the unprivileged user.
+- Fix: only run `chmod` when the current user still owns the ISO. Re-staging already writes a fresh `.part` file and renames it over the old one, which works because the directory is user-owned.
+- Regression test: none automated; repeated `just vm-setup win11` / `just vm-test` runs are the check.
+- Notes: the ISO stays `0644`, and the qemu user reads it as its owner. The base disk and NVRAM get the same treatment later.
+
+### B-023: The unattended install stopped on the product-key page
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-06, first full `just vm-setup win11` attempt: the guest never got a DHCP lease; `install-failure.png` showed Windows Setup waiting on "Product key".
+- Symptom: Windows Setup accepted the language settings from the answer file (the language page was skipped) but then showed the interactive product-key screen and never installed.
+- Root cause: `Microsoft-Windows-Setup`/`UserData` had no `ProductKey` element. Without `WillShowUI=Never`, Setup prompts for a key even when the rest of the answer file applies.
+- Fix: add `<ProductKey><WillShowUI>Never</WillShowUI></ProductKey>` to the `windowsPE` `UserData` block. The VM stays unactivated.
+- Regression test: none automated; the VM harness is not run in CI. The next `just vm-setup win11` run is the check.
+- Notes: the rendered XML parses, and `xorriso` confirms `autounattend.xml` is at the ISO root. The install media is en-US only; `WillShowUI=Never` lets Setup install image index 1 without a key.
+
+### B-022: The smoke suite's test-signing check could never fail
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-06, reviewing `scripts/vm/suites/win11/smoke.ps1` before its first run.
+- Symptom: `Check 'test_signing' (($bcd -match 'testsigning\s+Yes').Count -gt 0) ...` would report PASS even if test signing were off.
+- Root cause: PowerShell's unified `.Count` property returns 1 for any scalar, including `$false`, so `.Count -gt 0` is always true. `-match` on the single `Out-String` value already returns a boolean.
+- Fix: use `[bool]($bcd -match 'testsigning\s+Yes')` directly.
+- Regression test: none automated; the VM harness is not run in CI. The check's behaviour is verified by the smoke run on a guest with test signing on, and could be confirmed by flipping the BCD setting in a scratch overlay.
+- Notes: same trap would affect any other scalar `-match ... .Count` check; none remain in the suite.
+
+### B-020: virt-install 5.1 rejected the Hyper-V feature flags
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest on Linux host
+- Found: 2026-12-06, running `just vm-setup win11` with virt-install 5.1.0.
+- Symptom: `virt-install` exited immediately with `ERROR Unknown --features options: ['hyperv.relaxed', 'hyperv.vapic', 'hyperv.synic', 'hyperv.stimer', 'hyperv.tlbflush']`; the install never started.
+- Root cause: virt-install 5.x requires the explicit `.state` suffix on boolean features (`hyperv.relaxed.state=on`), and `scripts/vm/lib.sh` used the older bare names.
+- Fix: append `.state` to each Hyper-V feature in `vm_common_args`.
+- Regression test: none automated. The VM harness needs libvirt/qemu and is not run in CI (`just ci` has no libvirt); `just vm-setup win11` is the check, and it now reaches the install. A `virt-install --dry-run` with the same args passes.
+- Notes: `--clock hypervclock_present=yes` is still accepted and unchanged.
+
+### B-021: QEMU could not read the Windows ISO under the home directory
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest on Linux host
+- Found: 2026-12-06, immediately after B-020, with the ISO in `$HOME/Projects/libretab/vm-images/`.
+- Symptom: `virt-install` failed with `Could not open '...Windows11...iso': Permission denied` while connecting to the QEMU monitor.
+- Root cause: `qemu:///system` runs QEMU as the unprivileged `qemu` user, which cannot traverse a 0700 home directory. The harness warned about this for `$LIBRETAB_VM_DIR` but referenced the maintainer's ISO in place.
+- Fix: `setup.sh` stages the ISO into `$ISO_DIR` (under `$LIBRETAB_VM_DIR`, world-traversable), cached by size, and uses the staged copy for `virt-install` and the recorded metadata.
+- Regression test: none automated, for the same reason as B-020; `just vm-setup win11` now proceeds past QEMU startup.
+- Notes: the staged copy is 8.5 GB; `$LIBRETAB_VM_DIR` is on the same filesystem and has room.
 
 ### B-017: Spike S7's patched run measured stock KWin
 - Status: fixed

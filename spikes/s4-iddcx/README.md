@@ -25,5 +25,5 @@
 ## Notes
 
 - The harness deliberately does not use virtio: Windows has inbox drivers for SATA and e1000e, so the install needs no second driver ISO. The VMs are for correctness, not performance.
-- Windows UEFI install media waits for a keypress; `setup.sh` sends Enter for the first minute. Without that the unattended install stalls at the boot prompt.
+- Windows UEFI install media waits for a keypress; `setup.sh` sends an arrow key for a minute, which satisfies "any key" but cannot press Cancel on Setup's progress screen. Without that the unattended install stalls at the boot prompt (B-028).
 - `C:\Windows\System32\drivers\UMDF\IddCx.dll` is the IddCx class extension, hosted by the `WudfRd` reflector. The smoke suite checks both.
