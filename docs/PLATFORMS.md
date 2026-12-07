@@ -37,10 +37,12 @@ Per-OS implementation notes. Items marked **(verify)** need a spike before being
 ## Windows (Windows 11)
 
 ### Virtual display: IddCx
-- An Indirect Display Driver (UMDF 2) written in **C++**. Rust driver tooling does not, as far as we know, offer mature IddCx support. Re-check before each major driver change.
-- The driver only: creates monitors, publishes EDID modes, and hands swap-chain frames to the host (shared D3D11 textures + IOCTLs). Everything else is in the Rust host.
-- Evaluate permissively licensed existing IDD projects and Microsoft's sample as a starting point, after checking their licenses.
-- Test in a VM first, with test signing enabled.
+- An Indirect Display Driver (UMDF 2) written in **C++**, at `driver/windows/`. Rust driver tooling does not, as far as we know, offer mature IddCx support. Re-check before each major driver change.
+- The driver only creates monitors, publishes modes and hands swap-chain frames to the host (shared D3D11 textures + IOCTLs). Everything else is in the Rust host.
+- The first monitor is **edid-less** (ADR-0031). IddCx's `EvtIddCxMonitorGetDefaultDescriptionModes` supplies the mode list, so the driver does not build an EDID and the OS does not need a descriptor parser. The list is compiled in (`Modes.h`) until the daemon's control channel exists.
+- Root-enumerated: the daemon calls `SwDeviceCreate` with hardware ID `Root\LibreTabIdd` and keeps the handle for the life of the session, so the monitor appears and disappears with the daemon. Until that path lands, the VM harness creates the same device with the WDK's `devgen` (`just vm-driver`).
+- Written from scratch against the public WDK headers. Microsoft's MS-PL IddSampleDriver was consulted only as a transient reference inside the VM; no code is copied into the GPLv3 tree.
+- Test in a VM first, with test signing enabled. `just vm-driver win11 check` builds, installs and verifies that the monitor offers and accepts 2000x1200@60.
 
 ### Signing (open problem)
 - For now users install an unsigned/test-signed driver, which requires test-signing mode and Secure Boot off. That excludes many users and some games with anti-cheat.

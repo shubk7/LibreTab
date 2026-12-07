@@ -67,7 +67,7 @@ You own the `justfile`, `scripts/` and CI workflows. Whenever you hit a missing,
 
 No VMs exist yet. VMs are only for checking that things **work** (driver loads, monitor appears, modes enumerate, install flow), never for measuring performance.
 
-- Set them up **when first needed**, following the "VM setup runbook" in `docs/TESTING.md`. Windows 11 is needed before spike S4 (IddCx); the KDE Plasma guest before the first Linux Tier 2 suite; the Android emulator when app tests start.
+- Set them up **when first needed**, following the "VM setup runbook" in `docs/TESTING.md`. A Windows 11 guest is needed for the IddCx driver (`just vm-driver`); the KDE Plasma guest before the first Linux Tier 2 suite; the Android emulator when app tests start.
 - Do the setup yourself, through scripts in `scripts/vm/` so it is reproducible. Images and state live outside the repo (`$LIBRETAB_VM_DIR`).
 - **Ask the maintainer before every `sudo` command**, stating what it does and why. Don't batch-approve.
 - The maintainer provides the Windows 11 ISO. Ask for its path (stored in the gitignored `scripts/vm/local.env`). Never download Windows images yourself.

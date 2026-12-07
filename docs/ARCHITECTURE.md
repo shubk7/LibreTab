@@ -87,7 +87,11 @@ v0 converts BGRA or RGBA to limited-range BT.709 4:2:0 YUV in Rust (not swscale)
 - Windows: Media Foundation virtual camera (Windows 11), virtual audio driver.
 
 ### Windows driver (`driver/windows`)
-Minimal C++ IddCx UMDF driver: create monitors, publish EDID modes, pass swap-chain frames to the host. Logic stays in Rust.
+Minimal C++ IddCx UMDF driver: create monitors, publish modes, pass swap-chain frames to the host. Logic stays in Rust.
+
+The first production cut is `Driver.cpp` (`driver/windows/README.md` has build and install steps). It is edid-less (ADR-0031): `EvtIddCxMonitorGetDefaultDescriptionModes` returns the compiled-in list from `Modes.h` (`2000x1200@60` preferred, `1920x1080@60`, `1024x768@60`), so no EDID is synthesized and the OS does not need a CEA descriptor parser. The INF is a root-enumerated UMDF 2.25 IddCx package with `IndirectKmd` as an upper filter; the daemon (and, until it exists, the WDK's `devgen`) creates the software device that binds it.
+
+`SwapChainProcessor` consumes the swap chain on a worker thread: it creates a D3D11 device on the swap chain's render adapter, binds it with `IddCxSwapChainSetDevice`, and acquires, finishes and re-acquires every frame. IddCx kills the driver host if a presented frame is not finished within 10 seconds, so accepting the chain without consuming it is not an option (B-045). The pixels are dropped for now; copying the surface into a shared texture for the daemon, and the mode control channel that replaces the compiled-in mode list, are the next M3 steps.
 
 ### Android app (`android/`)
 Kotlin, Compose for settings and the stream deck editor. Video via `SurfaceView` + `MediaCodec` (`KEY_LOW_LATENCY`). Receive-to-decode on a dedicated thread. Foreground services for camera/mic as required by recent Android versions.
