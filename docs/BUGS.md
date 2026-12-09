@@ -73,8 +73,23 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-052 | fixed | testing (VM) | Windows 11 | The display-check polling compared CRLF over SSH against `267009`/`0`, so a successful probe was reported as "still running" | this commit |
 | B-053 | fixed | testing (VM) | Windows 11 | The frame harness captured one frame because the animation script threw before showing its window, leaving the virtual display static | this commit |
 | B-054 | fixed | build | Windows 11 | The VM helper stage had no `libretab-display-host.exe` because `cargo build --example` builds only examples of the named package, not its binaries | this commit |
+| B-055 | fixed | ipc | Windows 11 | Both named-pipe servers read `GetLastError` after `LocalFree`, so a failed `CreateNamedPipe` could report the wrong error and miss "already running" | this commit |
 
 ## Entries
+
+### B-055: A failed pipe creation could report the wrong Windows error
+- Status: fixed
+- Area: ipc / driver
+- Platform: Windows 11
+- Found: 2026-12-09, review of the new named-pipe listener; the same pattern already existed in the display helper.
+- Steps to reproduce: make `CreateNamedPipeW` fail (for example start a second `libretabd`, or pass a bad DACL) and inspect the reported error.
+- Expected: the error from `CreateNamedPipeW`, so a name collision becomes "daemon is already running" and a DACL failure names the real code.
+- Actual: both servers called `LocalFree` on the security descriptor before reading `GetLastError`. A succeeding `LocalFree` is allowed to change the thread's last-error value, so the reported code (and the `AlreadyRunning` decision) was not guaranteed to match the failed call.
+- Evidence: code review; the new `ipc` VM stage asserts the "already running" message, which exercises the collision path.
+- Root cause: the Win32 contract only promises `GetLastError` until the next call that sets it; freeing the descriptor is another call in between.
+- Fix: `crates/libretab-core/src/ipc_windows.rs` and `crates/libretab-display-host/src/server.rs` capture the error immediately after `CreateNamedPipeW` and free the descriptor afterwards.
+- Regression test: `just vm-driver win11 ipc` checks that a second daemon over the same pipe is rejected with the `already running` message.
+- Notes: only affects diagnostics and the collision classification, not the security of a successful instance.
 
 ### B-054: The helper stage had no helper binary to start
 - Status: fixed

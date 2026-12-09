@@ -37,8 +37,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
@@ -433,7 +433,10 @@ fn create_pipe() -> Result<HANDLE, DisplayError> {
         bInheritHandle: false.into(),
     };
     let name = wide(PIPE_NAME);
-    let mode = NAMED_PIPE_MODE(PIPE_TYPE_BYTE.0 | PIPE_READMODE_BYTE.0 | PIPE_WAIT.0);
+    // Local IPC only: refuse SMB clients even if they authenticate as this user.
+    let mode = NAMED_PIPE_MODE(
+        PIPE_TYPE_BYTE.0 | PIPE_READMODE_BYTE.0 | PIPE_WAIT.0 | PIPE_REJECT_REMOTE_CLIENTS.0,
+    );
     // SAFETY: `name` is a live NUL-terminated UTF-16 string and `attributes`
     // (including the descriptor it points at) outlives the call.
     let handle = unsafe {
@@ -448,13 +451,19 @@ fn create_pipe() -> Result<HANDLE, DisplayError> {
             Some(&attributes),
         )
     };
+    // Capture the error before `LocalFree`; another call may overwrite it.
+    let last_error = if handle.is_invalid() {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
     // SAFETY: the descriptor was allocated by the security-descriptor helper
     // and is no longer needed once the pipe exists.
     unsafe {
         LocalFree(Some(HLOCAL(descriptor.0)));
     }
-    if handle.is_invalid() {
-        return Err(DisplayError::Io(std::io::Error::last_os_error()));
+    if let Some(err) = last_error {
+        return Err(DisplayError::Io(err));
     }
     Ok(handle)
 }

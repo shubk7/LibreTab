@@ -3,7 +3,8 @@
 //! `libretabd` owns the long-lived state that a thin CLI or GUI must not: the
 //! host Noise keypair, the trusted peer list, ADB device discovery, and the
 //! active display session. Clients speak the versioned local IPC protocol in
-//! [`libretab_core::ipc`] over a user-private Unix socket (ADR-0008).
+//! [`libretab_core::ipc`] over a user-private Unix socket or same-user Windows
+//! named pipe (ADR-0008).
 //!
 //! The daemon is deliberately synchronous: one IPC connection is handled at a
 //! time, and each streaming session gets a writer thread (capture/encode/send)
@@ -28,7 +29,9 @@ use libretab_core::{
     default_socket_path, now_unix_seconds,
 };
 use libretab_display::{DisplayBackend, FakeDisplay};
-use libretab_encode::{EncodeError, Encoder, EncoderConfig};
+#[cfg(feature = "ffmpeg")]
+use libretab_encode::EncoderConfig;
+use libretab_encode::{EncodeError, Encoder};
 use libretab_proto::framing::Channel;
 use libretab_proto::messages::{
     Capabilities, DisplayMode, GoodbyeReason, Hello, InputCapabilities, MediaCapabilities, Message,
@@ -58,6 +61,8 @@ const SESSION_POLL_INTERVAL: Duration = Duration::from_millis(4);
 /// `Fake` is the default so the daemon runs everywhere (CI, VMs, machines
 /// without the evdi module). `Evdi` creates a real virtual monitor; it needs
 /// `libevdi.so.1` and a node the daemon user may open (see `docs/PLATFORMS.md`).
+/// `IddCx` drives the Microsoft IddCx monitor through the elevated display
+/// helper (ADR-0034); the daemon itself stays unprivileged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayKind {
     /// In-memory frames for headless use and tests.
@@ -65,6 +70,9 @@ pub enum DisplayKind {
     /// evdi virtual display (Linux only).
     #[cfg(unix)]
     Evdi,
+    /// IddCx virtual display through `libretab-display-host` (Windows only).
+    #[cfg(windows)]
+    IddCx,
 }
 
 impl DisplayKind {
@@ -75,6 +83,8 @@ impl DisplayKind {
             Self::Fake => "fake",
             #[cfg(unix)]
             Self::Evdi => "evdi",
+            #[cfg(windows)]
+            Self::IddCx => "iddcx",
         }
     }
 
@@ -85,6 +95,8 @@ impl DisplayKind {
             "fake" => Some(Self::Fake),
             #[cfg(unix)]
             "evdi" => Some(Self::Evdi),
+            #[cfg(windows)]
+            "iddcx" => Some(Self::IddCx),
             _ => None,
         }
     }
@@ -95,7 +107,7 @@ impl DisplayKind {
 pub struct DaemonConfig {
     /// Directory holding `host.key` and `peers.bin` (ADR-0022).
     pub data_dir: PathBuf,
-    /// Unix socket path for local IPC.
+    /// Local IPC endpoint: a Unix socket path, or a named-pipe path on Windows.
     pub socket_path: PathBuf,
     /// ADB server client used for device discovery and transport.
     pub adb: AdbClient,
@@ -154,7 +166,7 @@ pub fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     // Fail before accepting clients if the user edited a value out of range:
     // silently streaming with different settings would be hard to notice.
     let settings = Settings::load(&config.data_dir)?;
-    let listener = IpcListener::bind(&config.socket_path)?;
+    let mut listener = IpcListener::bind(&config.socket_path)?;
     tracing::info!(
         socket = %config.socket_path.display(),
         data_dir = %config.data_dir.display(),
@@ -720,6 +732,24 @@ struct SessionContext {
     started: mpsc::SyncSender<Result<ActiveSessionInfo, String>>,
 }
 
+/// Open the selected display backend before a session starts.
+///
+/// Failure is reported to the waiting client as a setup error, so the caller
+/// can stop the reader and socket cleanly.
+fn open_backend(display: DisplayKind) -> Result<Box<dyn DisplayBackend>, String> {
+    match display {
+        DisplayKind::Fake => Ok(Box::new(FakeDisplay::new())),
+        #[cfg(unix)]
+        DisplayKind::Evdi => libretab_display::EvdiBackend::new()
+            .map(|backend| Box::new(backend) as Box<dyn DisplayBackend>)
+            .map_err(|err| format!("could not start the evdi backend: {err}")),
+        #[cfg(windows)]
+        DisplayKind::IddCx => libretab_display::WindowsDisplayBackend::connect_default()
+            .map(|backend| Box::new(backend) as Box<dyn DisplayBackend>)
+            .map_err(|err| format!("could not reach the LibreTab display helper: {err}")),
+    }
+}
+
 fn run_session(context: SessionContext) {
     let SessionContext {
         session,
@@ -747,21 +777,17 @@ fn run_session(context: SessionContext) {
             read_control_messages(&mut reader, &reader_stop, &reader_keyframe, &messages_tx);
         });
 
-    let backend: Box<dyn DisplayBackend> = match display {
-        DisplayKind::Fake => Box::new(FakeDisplay::new()),
-        #[cfg(unix)]
-        DisplayKind::Evdi => match libretab_display::EvdiBackend::new() {
-            Ok(backend) => Box::new(backend),
-            Err(err) => {
-                let _ = started.send(Err(format!("could not start the evdi backend: {err}")));
-                stop.store(true, Ordering::Relaxed);
-                let _ = shutdown_stream.shutdown(Shutdown::Both);
-                if let Ok(handle) = reader_handle {
-                    let _ = handle.join();
-                }
-                return;
+    let backend = match open_backend(display) {
+        Ok(backend) => backend,
+        Err(message) => {
+            let _ = started.send(Err(message));
+            stop.store(true, Ordering::Relaxed);
+            let _ = shutdown_stream.shutdown(Shutdown::Both);
+            if let Ok(handle) = reader_handle {
+                let _ = handle.join();
             }
-        },
+            return;
+        }
     };
 
     let pipeline = DisplayPipeline::start(
@@ -1048,4 +1074,34 @@ fn open_encoder(
     Err(EncodeError::NoBackend {
         tried: "this libretabd was built without the `ffmpeg` feature".to_owned(),
     })
+}
+
+#[cfg(test)]
+mod display_kind_tests {
+    use super::DisplayKind;
+
+    #[test]
+    fn parses_and_names_the_fake_backend() {
+        assert_eq!(DisplayKind::parse("fake"), Some(DisplayKind::Fake));
+        assert_eq!(DisplayKind::Fake.name(), "fake");
+    }
+
+    #[test]
+    fn rejects_an_unknown_backend() {
+        assert_eq!(DisplayKind::parse("magic"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parses_and_names_the_evdi_backend() {
+        assert_eq!(DisplayKind::parse("evdi"), Some(DisplayKind::Evdi));
+        assert_eq!(DisplayKind::Evdi.name(), "evdi");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parses_and_names_the_iddcx_backend() {
+        assert_eq!(DisplayKind::parse("iddcx"), Some(DisplayKind::IddCx));
+        assert_eq!(DisplayKind::IddCx.name(), "iddcx");
+    }
 }

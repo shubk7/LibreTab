@@ -9,13 +9,17 @@
 //! path free of an async runtime makes the hot path easier to reason about and
 //! lets the same code run in tests and in the simulator.
 
-#![forbid(unsafe_code)]
+// Windows local IPC needs a small FFI module; `deny` keeps `unsafe` out of the
+// rest of the crate while `ipc_windows` opts in explicitly.
+#![deny(unsafe_code)]
 
 #[cfg(feature = "host")]
 pub mod adb;
 pub mod error;
 #[cfg(feature = "host")]
 pub mod ipc;
+#[cfg(all(feature = "host", windows))]
+pub mod ipc_windows;
 pub mod outbound;
 #[cfg(feature = "display")]
 pub mod pipeline;
@@ -37,7 +41,6 @@ pub use ipc::{
     IpcResponse, MAX_IPC_MESSAGE, PairChallenge, PeerSummary, PipelineSnapshot, VisibleDevice,
     default_socket_path,
 };
-#[cfg(unix)]
 #[cfg(feature = "host")]
 pub use ipc::{IpcClient, IpcConnection, IpcListener};
 pub use outbound::{OutgoingQueue, PushError, PushOutcome, QueuedFrame};

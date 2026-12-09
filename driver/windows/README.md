@@ -87,6 +87,7 @@ just vm-driver win11 check    # console-session probe: 2000x1200@60 is offered a
 just vm-driver win11 acl      # a limited token must be denied control access
 just vm-driver win11 frames   # animate the desktop, assert frames and a live mode switch
 just vm-driver win11 helper   # unprivileged client through the elevated helper, incl. re-attach
+just vm-driver win11 ipc      # libretabd named-pipe status, duplicate bind and shutdown
 ```
 
 To exercise a live mode change, pass the same list to the control client and
@@ -132,6 +133,11 @@ or the section by name; it asks the helper for the ring and maps the handles the
 helper duplicated into its process. The stage checks 2000x1200, then keeps the
 client running across a switch to 1920x1080 so the backend's generation
 re-attach is exercised. The helper's log is `C:\libretab-helper.log`.
+
+`ipc` checks the daemon side of the same M3 work: it builds `libretabd` and
+`libretab` without FFmpeg, starts the daemon from a limited console-session
+task and talks to it over `\\.\pipe\LibreTabDaemon` from the SSH session. It
+asserts `status`, rejects a second daemon and shuts the first one down.
 
 `SwDeviceCreate` requires administrator access, and the display probe needs
 the interactive console session; SSH lands in session 0, which has no displays.

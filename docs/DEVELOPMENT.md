@@ -145,7 +145,7 @@ going silent, so the tablet receives a continuous 60 Hz signal. It costs
 continuous encoder/decoder work; turn it off for maximum battery life. It does
 not make a low-fps source smoother or reduce glass-to-glass latency.
 
-`--display` picks the backend: `fake` (default, generated frames) or `evdi` (a real virtual monitor). Everything else in the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code regardless of the backend.
+`--display` picks the backend: `fake` (default, generated frames), `evdi` (a real virtual monitor on Linux) or `iddcx` (the IddCx monitor through `libretab-display-host` on Windows). Everything else in the path (ADB, Noise, FFmpeg, queue, IPC, trust store) is production code regardless of the backend. On Windows the daemon reaches its clients over `\\.\pipe\LibreTabDaemon`; `LIBRETAB_SOCKET` still overrides the name.
 
 ### evdi on the dev machine
 

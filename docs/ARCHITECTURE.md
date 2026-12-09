@@ -29,7 +29,7 @@ PC (host)                                              Tablet (Android)
 - On Windows the daemon runs as a normal user-session background app, **not** a service: pointer injection and screen capture need the interactive session.
 - The daemon is headless-capable, which is what makes CI and VM testing possible.
 
-Local IPC lives in `libretab-core::ipc`: postcard envelopes with an explicit schema version, framed by a 4-byte length prefix, over a `0600` Unix socket in a `0700` directory. The daemon handles **one request per connection** and closes it, so a slow or idle client cannot block the single-threaded accept loop. Pairing is two calls: `Pair` returns a `PairChallenge` (device name, fingerprint and 6-digit code) and `ConfirmPair` accepts or rejects it, so the CLI can show the code and wait for the user without holding the daemon.
+Local IPC lives in `libretab-core::ipc`: postcard envelopes with an explicit schema version, framed by a 4-byte length prefix, over a `0600` Unix socket in a `0700` directory, or a same-user named pipe (`\\.\pipe\LibreTabDaemon`) on Windows. The daemon handles **one request per connection** and closes it, so a slow or idle client cannot block the single-threaded accept loop. Pairing is two calls: `Pair` returns a `PairChallenge` (device name, fingerprint and 6-digit code) and `ConfirmPair` accepts or rejects it, so the CLI can show the code and wait for the user without holding the daemon.
 
 The host keypair and trusted-peer list live in user-private files (`host.key`, `peers.bin`) with `0600` permissions, written atomically (ADR-0022). Secret Service/DPAPI are deferred until the GUI needs them.
 

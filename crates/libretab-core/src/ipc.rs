@@ -1,14 +1,17 @@
 //! Versioned local IPC between `libretabd` and thin clients (`libretab`, `libretab-gui`).
 //!
 //! Messages are serialized with `postcard` and framed with a 4-byte
-//! little-endian length prefix over a user-private Unix domain socket on Linux
-//! (ADR-0008). Windows named pipes will implement the same envelope and types
-//! in M3.
+//! little-endian length prefix. The transport is a user-private Unix domain
+//! socket on Linux and a same-user named pipe on Windows (ADR-0008); the
+//! envelope and types are identical on both.
 
 use std::fmt;
+#[cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use libretab_proto::messages::{DisplayMode, ProtocolVersion};
 use serde::{Deserialize, Serialize};
@@ -35,7 +38,8 @@ pub const MAX_IPC_MESSAGE: usize = 1024 * 1024;
 /// Resolve the default daemon socket path for the current user.
 ///
 /// Respects `LIBRETAB_SOCKET`, then `$XDG_RUNTIME_DIR/libretab/daemon.sock` on
-/// Unix, falling back to `std::env::temp_dir()`.
+/// Unix, falling back to `std::env::temp_dir()`. On Windows the default is the
+/// named pipe `\\.\pipe\LibreTabDaemon`.
 #[must_use]
 pub fn default_socket_path() -> PathBuf {
     if let Some(path) = std::env::var_os("LIBRETAB_SOCKET").filter(|v| !v.is_empty()) {
@@ -47,6 +51,10 @@ pub fn default_socket_path() -> PathBuf {
         return PathBuf::from(runtime).join("libretab/daemon.sock");
     }
 
+    #[cfg(windows)]
+    return PathBuf::from(r"\\.\pipe\LibreTabDaemon");
+
+    #[cfg(not(windows))]
     std::env::temp_dir().join("libretab/daemon.sock")
 }
 
@@ -90,8 +98,8 @@ pub enum IpcError {
         mode: u32,
     },
 
-    /// Local IPC transport is not implemented on this platform yet.
-    #[error("local IPC is not yet implemented on this platform")]
+    /// The operation is not supported by this platform's IPC transport.
+    #[error("this local IPC operation is not supported on this platform")]
     UnsupportedPlatform,
 
     /// Underlying socket or filesystem I/O error.
@@ -387,9 +395,12 @@ impl IpcListener {
 
     /// Accept one incoming client connection.
     ///
+    /// Takes `&mut self` so both transports can prepare the next pipe/socket
+    /// instance; the daemon accepts from one thread.
+    ///
     /// # Errors
     /// Propagates `accept(2)` I/O errors (including `WouldBlock` when non-blocking).
-    pub fn accept(&self) -> Result<IpcConnection, IpcError> {
+    pub fn accept(&mut self) -> Result<IpcConnection, IpcError> {
         let (stream, _) = self.listener.accept()?;
         Ok(IpcConnection { stream })
     }
@@ -421,14 +432,7 @@ impl IpcConnection {
     /// # Errors
     /// Returns [`IpcError::Closed`], [`IpcError::VersionMismatch`], or codec/I/O errors.
     pub fn read_request(&mut self) -> Result<IpcRequest, IpcError> {
-        let env: IpcRequestEnvelope = read_envelope(&mut self.stream)?;
-        if env.version != IPC_VERSION {
-            return Err(IpcError::VersionMismatch {
-                local: IPC_VERSION,
-                peer: env.version,
-            });
-        }
-        Ok(env.request)
+        read_ipc_request(&mut self.stream)
     }
 
     /// Send one versioned [`IpcResponse`] to the client.
@@ -436,11 +440,7 @@ impl IpcConnection {
     /// # Errors
     /// Returns codec or socket write errors.
     pub fn write_response(&mut self, response: &IpcResponse) -> Result<(), IpcError> {
-        let env = IpcResponseEnvelope {
-            version: IPC_VERSION,
-            response: response.clone(),
-        };
-        write_envelope(&mut self.stream, &env)
+        write_ipc_response(&mut self.stream, response)
     }
 }
 
@@ -466,22 +466,13 @@ impl IpcClient {
     /// # Errors
     /// Returns [`IpcError::VersionMismatch`], [`IpcError::Closed`], or codec/I/O errors.
     pub fn call(&mut self, request: &IpcRequest) -> Result<IpcResponse, IpcError> {
-        let req = IpcRequestEnvelope {
-            version: IPC_VERSION,
-            request: request.clone(),
-        };
-        write_envelope(&mut self.stream, &req)?;
-
-        let resp: IpcResponseEnvelope = read_envelope(&mut self.stream)?;
-        if resp.version != IPC_VERSION {
-            return Err(IpcError::VersionMismatch {
-                local: IPC_VERSION,
-                peer: resp.version,
-            });
-        }
-        Ok(resp.response)
+        write_ipc_request(&mut self.stream, request)?;
+        read_ipc_response(&mut self.stream)
     }
 }
+
+#[cfg(windows)]
+pub use crate::ipc_windows::{IpcClient, IpcConnection, IpcListener};
 
 fn write_envelope<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<(), IpcError> {
     let payload = postcard::to_allocvec(value)?;
@@ -512,6 +503,60 @@ fn read_envelope<T: for<'de> Deserialize<'de>>(stream: &mut impl Read) -> Result
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf)?;
     Ok(postcard::from_bytes(&buf)?)
+}
+
+/// Write one versioned request. Shared by the Unix and Windows transports.
+pub(crate) fn write_ipc_request(
+    stream: &mut impl Write,
+    request: &IpcRequest,
+) -> Result<(), IpcError> {
+    write_envelope(
+        stream,
+        &IpcRequestEnvelope {
+            version: IPC_VERSION,
+            request: request.clone(),
+        },
+    )
+}
+
+/// Read one versioned request, rejecting a mismatched schema. Shared by both
+/// transports.
+pub(crate) fn read_ipc_request(stream: &mut impl Read) -> Result<IpcRequest, IpcError> {
+    let env: IpcRequestEnvelope = read_envelope(stream)?;
+    if env.version != IPC_VERSION {
+        return Err(IpcError::VersionMismatch {
+            local: IPC_VERSION,
+            peer: env.version,
+        });
+    }
+    Ok(env.request)
+}
+
+/// Write one versioned response. Shared by both transports.
+pub(crate) fn write_ipc_response(
+    stream: &mut impl Write,
+    response: &IpcResponse,
+) -> Result<(), IpcError> {
+    write_envelope(
+        stream,
+        &IpcResponseEnvelope {
+            version: IPC_VERSION,
+            response: response.clone(),
+        },
+    )
+}
+
+/// Read one versioned response, rejecting a mismatched schema. Shared by both
+/// transports.
+pub(crate) fn read_ipc_response(stream: &mut impl Read) -> Result<IpcResponse, IpcError> {
+    let env: IpcResponseEnvelope = read_envelope(stream)?;
+    if env.version != IPC_VERSION {
+        return Err(IpcError::VersionMismatch {
+            local: IPC_VERSION,
+            peer: env.version,
+        });
+    }
+    Ok(env.response)
 }
 
 #[cfg(unix)]
@@ -545,7 +590,7 @@ mod tests {
     #[test]
     fn roundtrips_requests_and_rejects_second_listener() {
         let sock = temp_sock("roundtrip");
-        let listener = IpcListener::bind(&sock).expect("bind");
+        let mut listener = IpcListener::bind(&sock).expect("bind");
         assert!(matches!(
             IpcListener::bind(&sock),
             Err(IpcError::AlreadyRunning(_))

@@ -38,7 +38,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 
 ## M2: Dashboard and background operation (Linux)
 
-- [x] IPC API between daemon and clients (versioned postcard over a Unix socket; Windows named pipe in M3)
+- [x] IPC API between daemon and clients (versioned postcard over a Unix socket, or a same-user named pipe on Windows)
 - [x] Slint dashboard: devices, pairing (6-digit code with Accept/Reject), live status (session, backends, pipeline counters, per-stage latency) and streaming settings (bitrate, keyframe interval, idle-frame duplication) in `libretab-gui`; settings are stored in `config.toml` and changed over IPC (ADR-0025, ADR-0028)
 - [x] Tray (StatusNotifierItem): `ksni` with an in-memory icon, menu showing the daemon state and Open dashboard / Disconnect / Quit; `--tray` starts hidden and closing the window hides it, while desktops without a watcher fall back to a visible window
 - [x] `libretab doctor`: standalone, read-only checks (Wayland session and compositor, evdi module and node-add permission, libevdi, DRM nodes, data-directory permissions, daemon IPC, ADB), each failure naming the fix; non-zero exit on blocking problems
@@ -49,9 +49,9 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [~] Minimal IddCx C++ driver: builds, installs and publishes a 2000x1200@60 monitor (edid-less, ADR-0031). The versioned control IOCTL applies live mode lists (target update in place, monitor re-creation when the description grows, ADR-0032) and is restricted to SYSTEM/Administrators. The swap-chain worker publishes changed frames into an administrator-only shared ring for the Rust host (ADR-0033); `just vm-driver win11 frames` verifies delivery and a live mode change
 - [x] Windows `DisplayBackend`: `WindowsDisplayBackend` drives the helper over the local pipe, applies modes, maps duplicated ring handles and re-attaches when the ring generation changes
 - [x] Windows privileged display helper (`libretab-display-host`): owns the software device and frame ring, applies modes and hands the unprivileged daemon duplicated section/event handles over a local pipe (ADR-0034; S9 verified the handle transfer, the VM `helper` stage exercises it end to end)
-- [ ] Windows daemon + dashboard + tray (wire `WindowsDisplayBackend` into `DisplayKind`/the daemon)
+- [~] Windows daemon + dashboard + tray (backend selection and IPC named pipe are in place; the Slint dashboard and tray still exit with a "Linux only" message)
 - [~] Driver install/uninstall flow (test signing for now): test-sign + stage + the production Rust `SwDeviceCreate` host work in the dev VM via `just vm-driver`; the daemon integration, the helper's logon-task registration and a user-facing installer are still missing
-- [~] VM suite for driver install, mode enumeration, access control and the unprivileged path: `just vm-driver win11 check` (default and live-update lists), `acl` and `helper` (limited client, elevated helper, live re-attach) pass; they are not wired into CI yet
+- [~] VM suite for driver install, mode enumeration, access control, the unprivileged path and daemon IPC: `just vm-driver win11 check` (default and live-update lists), `acl`, `helper` (limited client, elevated helper, live re-attach) and `ipc` (named-pipe status/duplicate-bind/shutdown) pass; they are not wired into CI yet
 - [ ] Windows `.zip` bundle with driver install/uninstall scripts
 
 ## M4: Input

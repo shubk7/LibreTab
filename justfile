@@ -54,6 +54,7 @@ check-windows:
     rustup target add x86_64-pc-windows-msvc
     cargo check -p libretab-display --lib --example swdevice --example display_client --target x86_64-pc-windows-msvc
     cargo check -p libretab-display-host --target x86_64-pc-windows-msvc
+    cargo check -p libretab-core -p libretab-daemon -p libretab-cli --target x86_64-pc-windows-msvc --no-default-features
 
 # Unit and integration tests
 test:

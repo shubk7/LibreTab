@@ -29,5 +29,16 @@ toml.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Local IPC over a same-user named pipe (ADR-0008).
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [lints]
 workspace = true
