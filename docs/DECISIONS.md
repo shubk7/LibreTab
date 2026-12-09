@@ -197,6 +197,15 @@ Consequences: The driver stays user-mode and small, and the first monitor needs 
 
 ---
 
+## ADR-0032: Re-create the IddCx monitor when the mode description must grow
+
+Status: Accepted (verified in the Windows 11 VM, 2026-12-09)
+Context: ADR-0031 left the mode list fixed at monitor creation. The OS display list is the **intersection** of the modes returned by `EvtIddCxMonitorGetDefaultDescriptionModes` (the monitor description) and `EvtIddCxMonitorQueryTargetModes` (the target modes). In the VM, description `{2000x1200@60,1920x1080@60,1024x768@60}` with target `{1600x900@60,1280x720@50}` produced no modes at all, and target `{2000x1200@60,1600x900@60}` produced only `2000x1200@60`. `IddCxMonitorUpdateModes` changes the target list but not the description, and the description belongs to the `IDDCX_MONITOR` object. The tablet can advertise a different mode list mid-session, so a fixed description cannot meet the "real monitor" requirement.
+Decision: The driver stores the current target list separately from a description union. A host update that stays inside the union calls `IddCxMonitorUpdateModes`. Adding a new mode grows the union and is published by departing the monitor (`IddCxMonitorDeparture`), creating a new one (`IddCxMonitorCreate`) and arriving it (`IddCxMonitorArrival`). The whole lifecycle runs on a WDF work item, never inside the IOCTL, so the request replies promptly and no driver lock is held across IddCx calls (those calls can re-enter the mode callbacks and the monitor cleanup callback synchronously). `IddCxMonitorDeparture` destroys the monitor object, so the driver must not call `WdfObjectDelete` on it. If the union would exceed the ABI maximum of 64 modes, the description restarts from the new target list.
+Consequences: Mid-session mode changes behave like unplugging and replugging a monitor: the OS re-enumerates modes, may reflow windows and may assign a new display number, and the swap chain is unassigned/reassigned. Frame delivery must tolerate that. The control IOCTL reports success once the request is recorded; monitor creation is asynchronous, and a later failure is only visible by inspecting the display. Windows exposes a non-integer refresh such as 59.94 Hz as both `@59` and `@60` (the same as a real monitor), so automated checks should use integer rates or accept both aliases. The description union means a mode that was removed from the target list disappears from the OS list but stays in the description until a monitor re-creation, which is harmless because the OS shows the intersection.
+
+---
+
 ## Template
 
 ```

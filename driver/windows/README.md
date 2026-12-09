@@ -10,8 +10,13 @@ pixel handling stays in Rust.
 - Publishes one virtual monitor, **edid-less** (ADR-0031). IddCx asks
   `EvtIddCxMonitorGetDefaultDescriptionModes` for the mode list, so no EDID is
   synthesized.
-- Mode list (`Modes.h`, compiled in for now): `2000x1200@60` (preferred),
-  `1920x1080@60`, `1024x768@60`.
+- Default mode list (`Modes.h`): `2000x1200@60` (preferred), `1920x1080@60`,
+  `1024x768@60`.
+- Accepts live mode-list updates through a versioned, administrator-only
+  control IOCTL (`Control.h`). A target change inside the current description
+  uses `IddCxMonitorUpdateModes`; a new mode grows the description and
+  re-creates the monitor, because the OS lists only the intersection of the
+  description and target modes (ADR-0032).
 - Responds to mode commits with success, so the user can pick a mode in Windows
   settings.
 - Consumes the swap chain (`SwapChainProcessor`): a worker thread creates a
@@ -21,9 +26,7 @@ pixel handling stays in Rust.
 Not implemented yet:
 
 - Forwarding the acquired surface to the daemon (D3D11 shared texture plus a
-  control channel).
-- The daemon-to-driver control channel that will push the tablet's real mode
-  list instead of the compiled-in one.
+  data channel).
 
 ## Layout
 
@@ -31,7 +34,8 @@ Not implemented yet:
 |---|---|
 | `Driver.cpp` | WDF/IddCx plumbing, adapter/monitor callbacks, mode list wiring |
 | `Driver.h` | Contexts and WDF context accessors |
-| `Modes.h` | Compiled-in mode list and signal-info helper |
+| `Control.h` | Local host/driver IOCTL ABI shared with `libretab-display` |
+| `Modes.h` | Default mode list and signal-info helper |
 | `SwapChainProcessor.cpp` | Worker that consumes frames from the monitor's swap chain |
 | `LibreTabIdd.inf` | UMDF/IddCx INF; hardware IDs `Root\LibreTabIdd` and `LibreTabIdd` |
 | `LibreTabIdd.vcxproj` | WDK project: UMDF 2.25, IddCx 1.4, Spectre mitigation |
@@ -56,7 +60,21 @@ just vm-driver win11 build  # driver + Rust host; driver package in C:\libretab-
 ```sh
 just vm-driver win11 install  # build, test-sign, stage, bind to a test device
 just vm-driver win11 check    # console-session probe: 2000x1200@60 is offered and accepted
+just vm-driver win11 acl      # a limited token must be denied control access
 ```
+
+To exercise a live mode change, pass the same list to the control client and
+the probe:
+
+```sh
+LIBRETAB_CONTROL_MODES=1600x900@60,1280x720@50 \
+LIBRETAB_CHECK_MODES=1600x900@60,1280x720@50 \
+LIBRETAB_CHECK_TARGET=1600x900@60 \
+just vm-driver win11 check
+```
+
+Use integer refresh rates in the expected list: Windows presents a 59.94 Hz
+mode as both 59 and 60, as it does for a real monitor.
 
 `install` runs `scripts/windows/install-driver.ps1`, which:
 

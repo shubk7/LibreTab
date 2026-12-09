@@ -109,12 +109,21 @@ just vm-reset <vm>                 # stop throwaway runs; add --dev to drop the 
 just vm-shell <vm> <command>       # run one command in a throwaway guest
 just vm-dev <vm> [command]        # persistent dev guest: installs and builds stay
 just vm-toolchain <vm>            # install VS Build Tools + SDK + WDK in the dev guest
-just vm-driver <vm> [stage]       # build/install/check the Windows display driver (default: build)
+just vm-driver <vm> [stage]       # build/install/check/acl the Windows display driver (default: build)
 ```
 
 `vm-test` and `vm-shell` always boot a throwaway overlay and delete it afterwards. `vm-dev` instead keeps one overlay per VM in `$LIBRETAB_VM_DIR/dev/`, so a driver toolchain, a built `.sys` file or a debugger setting survives between calls; the base image is still never modified. Use it for interactive driver work, and `vm-test` for anything that must be reproducible.
 
-`vm-driver` is the driver development loop, in three stages: `build` copies `driver/windows/` and the Rust workspace into the guest and compiles both the driver and the `swdevice` example, `install` additionally test-signs and stages the package and starts the production `IddCxDevice` wrapper in an elevated scheduled task (`SWD\LibreTab\LibreTabIdd`), and `check` runs a console-session probe that fails unless the virtual display offers and accepts `2000x1200@60`. The scheduled task is necessary because `SwDeviceCreate` needs administrator access and an SSH-started child dies with its session. The driver package is left in `C:\libretab-driver\x64\Release\LibreTabIdd` and the Rust host in `C:\libretab-host` inside the dev overlay.
+`vm-driver` is the driver development loop, in four stages: `build` copies `driver/windows/` and the Rust workspace into the guest and compiles both the driver and the `swdevice` example, `install` additionally test-signs and stages the package and starts the production `IddCxDevice` wrapper in an elevated scheduled task (`SWD\LibreTab\LibreTabIdd`), `check` runs a console-session probe that fails unless the virtual display offers and accepts `2000x1200@60`, and `acl` proves that the same control client is rejected under a limited token (the `LibreTabIdd.inf` security descriptor allows SYSTEM and Administrators only). The scheduled task is necessary because `SwDeviceCreate` needs administrator access and an SSH-started child dies with its session. The driver package is left in `C:\libretab-driver\x64\Release\LibreTabIdd` and the Rust host in `C:\libretab-host` inside the dev overlay. Both `check` and `acl` run the client from an interactive scheduled task; the ACL check uses `-RunLevel Limited` and expects exit 1 with `Access is denied (0x80070005)`.
+
+The check takes three environment overrides: `LIBRETAB_CONTROL_MODES` applies a live mode list through the control IOCTL before enumerating, `LIBRETAB_CHECK_MODES` is the exact list the OS must expose, and `LIBRETAB_CHECK_TARGET` is the mode the probe must switch to. Use integer refresh rates in expectations: Windows reports a 59.94 Hz target mode as both `@59` and `@60`, the same as a real monitor (ADR-0032). Example:
+
+```
+LIBRETAB_CONTROL_MODES=1600x900@60,1280x720@50 \
+LIBRETAB_CHECK_MODES=1600x900@60,1280x720@50 \
+LIBRETAB_CHECK_TARGET=1600x900@60 \
+just vm-driver win11 check
+```
 
 `vm-toolchain` installs the VS Build Tools driver component (`Component.Microsoft.Windows.DriverKit.BuildTools`) and the Spectre runtime libraries in addition to the SDK and WDK: the WDK's own installer does not register the `WindowsUserModeDriver10.0` MSBuild toolset for Build Tools (B-038), and the driver projects build with Spectre mitigation (B-039). It also installs the repo-pinned Rust MSVC toolchain for the software-device host. Display checks must run in an interactive session; SSH lands in session 0, which has no displays.
 

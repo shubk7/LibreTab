@@ -66,8 +66,66 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-045 | fixed | driver | Windows 11 | The IddCx stall watchdog terminated the driver host every ~10 s because `AssignSwapChain` accepted the swap chain but never acquired a frame | this commit |
 | B-047 | fixed | testing (VM) | Windows 11 | The second Rust-host build failed with LNK1104 because the previous scheduled-task host still had `swdevice.exe` open | this commit |
 | B-046 | fixed | testing (VM) | Windows 11 | The display probe scanned `\\.\DISPLAY1`…`8`, but a reinstalled IddCx adapter can enumerate as `DISPLAY9` or higher, so a working display was reported missing | this commit |
+| B-048 | fixed | driver | Windows 11 | Host updates could not expose modes outside the monitor's original description: the OS lists only the description/target intersection, and `IddCxMonitorUpdateModes` changes only the target list | this commit |
+| B-049 | fixed | driver | Windows 11 | A host that applied modes immediately after `SwDeviceCreate` failed with "control interface is not present" because the device interface is published slightly later | this commit |
+| B-050 | fixed | driver | Windows 11 | The first monitor-recreation worker departed the monitor and returned without creating its replacement, so a live mode update removed the display entirely | this commit |
+| B-051 | fixed | testing (VM) | Windows 11 | A failing `check-display.ps1` still exited the scheduled task with 0, so the VM harness accepted a bad display | this commit |
+| B-052 | fixed | testing (VM) | Windows 11 | The display-check polling compared CRLF over SSH against `267009`/`0`, so a successful probe was reported as "still running" | this commit |
 
 ## Entries
+
+### B-052: The VM display check reported a successful probe as still running
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-09, the first `just vm-driver win11 check` after adding live mode updates.
+- Symptom: the probe printed `RESULT: … advertises exactly the expected 3 modes` and `RESULT: … is now 2000x1200@60`, but `driver.sh` failed with `display check failed (task exit 267009)`.
+- Evidence: querying the task a moment later showed `State=Ready`, `LastTaskResult=0`, and `C:\check-display.out` had finished about 3 seconds after the run started.
+- Root cause: PowerShell writes CRLF over the SSH pipe, so `result=$(ssh_guest …)` kept a trailing `\r`. The loop compared that against `267009`, broke immediately, and treated the running sentinel as the final result.
+- Fix: the shared `wait_scheduled_task` helper strips `\r\n` and keeps polling while the result is `267009` (running) or `267011` (not yet run), this commit.
+- Regression test: `just vm-driver win11 check` in its default and live-update forms both exit 0.
+
+### B-051: A failed display probe exited the scheduled task with success
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-09, while adding the live mode-update checks.
+- Symptom: `check-display.ps1` exited 1 on a bad mode list, but the scheduled task's `LastTaskResult` was 0, so the harness accepted the failure.
+- Root cause: the generated wrapper called `& 'C:\libretab-check-display.ps1' …`. `exit` inside a script invoked with `&` ends only that script; the wrapper then fell off its last line and returned 0.
+- Fix: the wrapper now ends with `exit $LASTEXITCODE`, which the scheduled task reports as its result.
+- Regression test: a deliberately wrong expected-mode list produces a nonzero task result; the default and live-update checks pass.
+
+### B-050: A description change departed the monitor and never re-created it
+- Status: fixed
+- Area: driver
+- Platform: Windows 11 guest
+- Found: 2026-12-09, the first live update to a list containing a new mode after the monitor-recreation worker landed.
+- Symptom: `swdevice --control-only --modes 1600x900@60,1280x720@50` reported success, but the LibreTab display disappeared; only the basic adapter remained.
+- Root cause: `EvtRefreshWork` cleared `update_pending` at the top of each iteration. The re-create branch called `IddCxMonitorDeparture` and `continue`d; the next iteration saw no pending work and returned before `CreateMonitorObject`.
+- Fix: after a successful departure the worker re-arms `update_pending` for one more pass, which creates and arrives the replacement monitor. `EvtDeviceReleaseHardware` also stops and flushes the worker before the adapter is torn down, this commit.
+- Regression test: `LIBRETAB_CONTROL_MODES=1600x900@60,1280x720@50 LIBRETAB_CHECK_MODES=1600x900@60,1280x720@50 LIBRETAB_CHECK_TARGET=1600x900@60 just vm-driver win11 check`. In-place subset changes and later additions/removals were also verified against the running device.
+
+### B-049: The control interface was not ready when device creation returned
+- Status: fixed
+- Area: driver / display backend
+- Platform: Windows 11 guest
+- Found: 2026-12-09, creating the software device with a custom mode list.
+- Symptom: `swdevice --modes 1600x900@60,1280x720@59.94` printed `created Some("SWD\\LibreTab\\LibreTabIdd")` and then `could not set the mode list: display backend error: the LibreTab driver control interface is not present`.
+- Evidence: an instrumented `CM_Get_Device_Interface_List_SizeW` returned length 1 with an empty list immediately after the PnP callback, then length 69 with the real path a moment later.
+- Root cause: `SwDeviceCreate` completing means PnP created the device node; `EvtDeviceAdd` and `WdfDeviceCreateDeviceInterface` can still be running, so the interface is not published yet. The first cut treated the empty list as permanently absent.
+- Fix: `IddCxControl::open_for_device` retries `try_open` every 100 ms for up to 5 s. An empty list, or a path that disappears between the list and `CreateFileW`, means "not there yet"; access denied still fails immediately.
+- Regression test: creating a device with a non-default mode list succeeds, and every `just vm-driver win11 check` run exercises the create-then-update path.
+
+### B-048: New target modes outside the monitor description are never exposed
+- Status: fixed
+- Area: driver
+- Platform: Windows 11 guest
+- Found: 2026-12-09, live mode-update experiments in the VM.
+- Symptom: after a control update to `{1600x900@60, 1280x720@59.94}`, the OS showed no LibreTab display. With description `{2000x1200@60, 1920x1080@60, 1024x768@60}` and target `{2000x1200@60, 1600x900@60}`, only `2000x1200@60` appeared.
+- Evidence: the OS-visible mode list is the intersection of `EvtIddCxMonitorGetDefaultDescriptionModes` and `EvtIddCxMonitorQueryTargetModes`. `IddCxMonitorUpdateModes` changes only the target list; the description is fixed for the life of an `IDDCX_MONITOR`.
+- Root cause: the first cut applied every host update with `IddCxMonitorUpdateModes`, so a mode that was not in the original default description could never appear.
+- Fix: the driver keeps the target list and a description union. A target change already covered by the description uses `IddCxMonitorUpdateModes`. Otherwise a WDF work item calls `IddCxMonitorDeparture`, creates a new monitor with the expanded description, and calls `IddCxMonitorArrival`. `IddCxMonitorDeparture` destroys the monitor object, so the driver must not call `WdfObjectDelete` on it (ADR-0032), this commit.
+- Regression test: the live-update `just vm-driver win11 check` above; adding `1280x800@60` to a list and then removing it again also works.
 
 ### B-047: A running device host locks the next Rust build
 - Status: fixed

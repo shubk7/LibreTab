@@ -44,11 +44,11 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 
 ## M3: Windows display parity
 
-- [~] Minimal IddCx C++ driver: builds, installs and publishes a 2000x1200@60 monitor (edid-less, ADR-0031); it consumes the swap chain on a worker thread but drops the pixels, and the mode control channel is still missing
+- [~] Minimal IddCx C++ driver: builds, installs and publishes a 2000x1200@60 monitor (edid-less, ADR-0031); it consumes the swap chain on a worker thread but drops the pixels. The versioned control IOCTL applies live mode lists (target update in place, monitor re-creation when the description grows, ADR-0032) and is restricted to SYSTEM/Administrators
 - [ ] Windows `DisplayBackend`
 - [ ] Windows daemon + dashboard + tray
 - [~] Driver install/uninstall flow (test signing for now): test-sign + stage + the production Rust `SwDeviceCreate` host work in the dev VM via `just vm-driver`; the daemon integration, the privileged host design (R-016) and a user-facing installer are still missing
-- [~] VM suite for driver install and monitor enumeration: `just vm-driver win11 check` passes; it is not wired into CI yet
+- [~] VM suite for driver install, mode enumeration and access control: `just vm-driver win11 check` (default and live-update lists) and `just vm-driver win11 acl` pass; they are not wired into CI yet
 - [ ] Windows `.zip` bundle with driver install/uninstall scripts
 
 ## M4: Input
