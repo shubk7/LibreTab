@@ -17,9 +17,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# The dev VM installs Visual Studio Build Tools to C:\BuildTools. A full
+# Visual Studio (a developer machine or a GitHub runner) is found through
+# vswhere instead, so the same script works in both.
 $msbuild = 'C:\BuildTools\MSBuild\Current\Bin\MSBuild.exe'
 if (-not (Test-Path $msbuild)) {
-    throw "MSBuild not found at $msbuild; run 'just vm-toolchain win11' first"
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild `
+            -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+    }
+}
+if (-not $msbuild -or -not (Test-Path $msbuild)) {
+    throw "MSBuild not found; install the WDK toolchain ('just vm-toolchain win11', or scripts/windows/ci-toolchain.ps1 on a full Visual Studio)"
 }
 
 $projectPath = (Resolve-Path $Project).Path

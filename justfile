@@ -114,7 +114,8 @@ fuzz-smoke:
 
 # Everything CI runs. Run this before pushing.
 ci: lint check-windows test test-encode sim android-test fuzz-smoke dist
-    # TODO: Windows C++ driver build check
+    # The C++ driver and the Windows bundle are built by CI's `windows` job
+    # (needs the WDK); locally use `just vm-driver win11 dist`.
 
 # Real-hardware benchmarks (see docs/TESTING.md, tier 3)
 bench:

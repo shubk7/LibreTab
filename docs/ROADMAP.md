@@ -53,7 +53,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [x] `libretab doctor` on Windows: probes the display helper's pipe and frame ring instead of reporting the Linux-only evdi and DRM checks, and names the fix when the helper is missing
 - [~] Driver install/uninstall flow (test signing for now): test-sign + stage + the production Rust `SwDeviceCreate` host work in the dev VM via `just vm-driver`; `just vm-driver win11 installer` runs the bundle's own `install.ps1`/`uninstall.ps1` and verifies the installed files, driver device, helper task and doctor, while a signed user-facing installer is still missing
 - [~] VM suite for driver install, mode enumeration, access control, the unprivileged path, daemon IPC, the dashboard and packaging: `just vm-driver win11 check` (default and live-update lists), `acl`, `helper` (limited client, elevated helper, live re-attach, doctor), `ipc` (named-pipe status/duplicate-bind/shutdown), `gui` (window and tray), `dist` (bundle contents) and `installer` (bundle install/uninstall) pass; they are not wired into CI yet
-- [~] Windows `.zip` bundle with driver install/uninstall scripts (`just dist-windows` builds and verifies it in the VM; the driver is test-signed, and the zip is not attached to releases yet)
+- [~] Windows `.zip` bundle with driver install/uninstall scripts (`just dist-windows` builds and verifies it in the VM, and CI builds the driver and bundle on `windows-latest` as a packaging check without FFmpeg; the driver is test-signed, and an encoder-enabled zip is not attached to releases yet)
 
 ## M4: Input
 
