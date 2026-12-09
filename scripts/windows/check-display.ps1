@@ -1,12 +1,25 @@
 # Check the LibreTab virtual display in the interactive session.
 #
-# Finds the display that reports the 2000x1200@60 mode, switches it to that
-# mode and verifies the switch. Exits nonzero if the mode list or the switch is
-# wrong, so it can be used from a VM suite.
+# Finds the display that advertises exactly the expected mode list, optionally
+# replaces the live mode list through the driver's control interface first,
+# then switches the display to the target mode and verifies the switch. Exits
+# nonzero if the mode list or the switch is wrong, so it can be used from a VM
+# suite.
 #
 # Display topology is per session: this must run in the console session (the VM
 # autologons and the caller registers this as an interactive scheduled task).
 # Run over SSH it sees session 0, which has no displays.
+#
+# Usage: check-display.ps1 [-ExpectedModes 'WxH@HZ,...']
+#                          [-TargetMode 'WxH@HZ'] [-UpdateModes 'WxH@HZ,...']
+#                          [-SwDevice <path>]
+
+param(
+    [string]$ExpectedModes = '2000x1200@60,1920x1080@60,1024x768@60',
+    [string]$TargetMode = '2000x1200@60',
+    [string]$UpdateModes = '',
+    [string]$SwDevice = 'C:\libretab-host\target\release\examples\swdevice.exe'
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -113,7 +126,39 @@ public static class LibreTabDisplayCheck
 }
 '@
 
-$targetMode = '2000x1200@60'
+function Normalize-Modes([string]$list) {
+    @($list.Split(',') |
+        ForEach-Object { $_.Trim().ToLowerInvariant() } |
+        Where-Object { $_ })
+}
+
+$expected = @(Normalize-Modes $ExpectedModes | Select-Object -Unique)
+$sortedExpected = @($expected | Sort-Object)
+if ($expected.Count -eq 0) {
+    Write-Host 'RESULT: ExpectedModes is empty'
+    exit 1
+}
+$targetMode = $TargetMode.Trim().ToLowerInvariant()
+if ($expected -notcontains $targetMode) {
+    Write-Host "RESULT: TargetMode $targetMode is not in ExpectedModes"
+    exit 1
+}
+
+if ($UpdateModes) {
+    if (-not (Test-Path $SwDevice)) {
+        Write-Host "RESULT: mode-update client not found at $SwDevice"
+        exit 1
+    }
+    Write-Host "==> updating the live mode list to $UpdateModes"
+    # A live update is only accepted through the administrator-only control
+    # interface; this task runs elevated, like the production daemon will.
+    & $SwDevice --control-only --modes $UpdateModes 2>&1 | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "RESULT: the driver rejected the mode update (exit $LASTEXITCODE)"
+        exit 1
+    }
+    Start-Sleep -Seconds 2
+}
 
 Write-Host '==> display adapters and monitors'
 Get-PnpDevice -Class Display -PresentOnly |
@@ -121,26 +166,53 @@ Get-PnpDevice -Class Display -PresentOnly |
 Get-PnpDevice -Class Monitor -PresentOnly |
     Format-Table -AutoSize FriendlyName, Status, InstanceId | Out-String | Write-Host
 
-$target = $null
-foreach ($dev in [LibreTabDisplayCheck]::Adapters()) {
-    $list = [LibreTabDisplayCheck]::Modes($dev)
-    if ($list.Count -eq 0) { continue }
-    Write-Host ("{0}: current={1} modes={2}" -f $dev, ([LibreTabDisplayCheck]::Current($dev)), ($list -join ', '))
-    if ($list -contains $targetMode) { $target = $dev }
-}
+# The OS refreshes the target-mode list asynchronously after an update, so
+# retry briefly before declaring the list wrong.
+$deadline = (Get-Date).AddSeconds(20)
+do {
+    $target = $null
+    $mismatch = $null
+    foreach ($dev in [LibreTabDisplayCheck]::Adapters()) {
+        $list = @([LibreTabDisplayCheck]::Modes($dev) | Select-Object -Unique)
+        if ($list.Count -eq 0) { continue }
+        Write-Host ("{0}: current={1} modes={2}" -f $dev, ([LibreTabDisplayCheck]::Current($dev)), ($list -join ', '))
+        if ((@($list | Sort-Object) -join ',') -eq ($sortedExpected -join ',')) {
+            $target = $dev
+        } elseif ($list -contains $targetMode) {
+            # Keep a candidate so a stale extra mode is reported, not hidden.
+            $diff = Compare-Object -ReferenceObject $expected -DifferenceObject $list
+            $mismatch = "{0} differs from the expected list: {1}" -f $dev,
+                (($diff | ForEach-Object { "$($_.SideIndicator)$($_.InputObject)" }) -join ' ')
+        }
+    }
+    if (-not $target -and -not $mismatch) {
+        $mismatch = 'no display advertises the target mode'
+    }
+    if ($target) { break }
+    if ((Get-Date) -ge $deadline) { break }
+    Start-Sleep -Seconds 2
+} while ($true)
 
 if (-not $target) {
-    Write-Host "RESULT: no display reports a $targetMode mode"
+    Write-Host "RESULT: $mismatch"
     exit 1
 }
-Write-Host "RESULT: $target reports the IddCx mode list"
+Write-Host "RESULT: $target advertises exactly the expected $($expected.Count) modes"
 
-$rc = [LibreTabDisplayCheck]::Set($target, 2000, 1200, 60, $false)
+if ($targetMode -notmatch '^(\d+)x(\d+)@(\d+)$') {
+    Write-Host "RESULT: cannot parse TargetMode $targetMode"
+    exit 1
+}
+$width = [uint32]$Matches[1]
+$height = [uint32]$Matches[2]
+$hz = [uint32]$Matches[3]
+
+$rc = [LibreTabDisplayCheck]::Set($target, $width, $height, $hz, $false)
 if ($rc -ne 0) {
     Write-Host "RESULT: $targetMode is not accepted (ChangeDisplaySettingsEx test = $rc)"
     exit 1
 }
-$rc = [LibreTabDisplayCheck]::Set($target, 2000, 1200, 60, $true)
+$rc = [LibreTabDisplayCheck]::Set($target, $width, $height, $hz, $true)
 if ($rc -ne 0) {
     Write-Host "RESULT: applying $targetMode failed (ChangeDisplaySettingsEx = $rc)"
     exit 1

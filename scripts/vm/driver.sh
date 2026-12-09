@@ -10,6 +10,7 @@
 #         device through the production Rust host in an elevated scheduled task
 # check   runs scripts/windows/check-display.ps1 in the console session and
 #         fails unless the virtual display offers and accepts 2000x1200@60
+# acl     proves the control interface rejects a non-elevated caller
 #
 # The dev overlay keeps the toolchain between runs; the base image is never
 # modified.
@@ -23,8 +24,8 @@ vm=${1:-}
 stage=${2:-build}
 [ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check]"
 case "$stage" in
-    build | install | check) ;;
-    *) vm_die "unknown stage '$stage' (expected build, install or check)" ;;
+    build | install | check | acl) ;;
+    *) vm_die "unknown stage '$stage' (expected build, install, check or acl)" ;;
 esac
 
 load_env
@@ -85,20 +86,101 @@ fi
 # The display probe needs the console session: SSH runs in session 0, where
 # there are no displays. The VM autologons (see docs/TESTING.md), so run the
 # script from an interactive scheduled task and read its output file.
-vm_log "checking the display in the console session"
-ssh_guest 'Remove-Item C:\check-display.out -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName "LibreTabDisplayCheck" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"& ''C:\libretab-check-display.ps1'' *> ''C:\check-display.out''`""; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabDisplayCheck" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabDisplayCheck"'
-
-deadline=$((SECONDS + 90))
-while [ "$SECONDS" -lt "$deadline" ]; do
-    if ssh_guest 'cmd /c "if exist C:\check-display.out (exit 0) else (exit 1)"' >/dev/null 2>&1; then
-        break
-    fi
-    sleep 3
+#
+# LIBRETAB_CONTROL_MODES adds a live mode update: check-display.ps1 applies it
+# through the admin-only control interface before enumerating modes, proving
+# both the IOCTL path and the OS's refreshed mode list. LIBRETAB_CHECK_MODES
+# and LIBRETAB_CHECK_TARGET override the expected list and the mode to apply.
+check_modes=${LIBRETAB_CHECK_MODES:-2000x1200@60,1920x1080@60,1024x768@60}
+check_target=${LIBRETAB_CHECK_TARGET:-2000x1200@60}
+control_modes=${LIBRETAB_CONTROL_MODES:-}
+for value in "$check_modes" "$check_target" "$control_modes"; do
+    case "$value" in
+        *[!0-9A-Za-z@.,xX]*) vm_die "display mode strings may only contain letters, digits, @, x, . and ," ;;
+    esac
 done
-if ! ssh_guest 'cmd /c "if exist C:\check-display.out (exit 0) else (exit 1)"' >/dev/null 2>&1; then
-    vm_die "display check produced no output; is the console session logged in (autologon) and the driver installed?"
+
+if [ -n "$control_modes" ]; then
+    vm_log "live mode update: $control_modes"
 fi
 
-# Give the script time to finish writing after the file appears.
-sleep 5
+# Generate the scheduled-task wrapper as a file. Running it with -File avoids
+# the nested quoting that -Command needs, and the mode values never become part
+# of a PowerShell string assembled by the remote shell.
+wrapper=$(mktemp)
+trap 'rm -f "$wrapper"' EXIT
+{
+    printf "& 'C:\\libretab-check-display.ps1' -ExpectedModes '%s' -TargetMode '%s'" \
+        "$check_modes" "$check_target"
+    if [ -n "$control_modes" ]; then
+        printf " -UpdateModes '%s'" "$control_modes"
+    fi
+    # `exit` inside a script invoked with & only ends that script; propagate its
+    # status to the wrapper (and therefore to the scheduled task's result).
+    printf " *> 'C:\\check-display.out'\nexit \$LASTEXITCODE\n"
+} >"$wrapper"
+scp -q "${SSH_OPTS[@]}" "$wrapper" "$VM_USER@$VM_IP:C:/libretab-run-check.ps1"
+
+# Wait for an interactive scheduled task and print its final exit code.
+# 267009 is "running" and 267011 is "has not run yet"; everything else is a
+# result. PowerShell writes CRLF over the SSH pipe, so strip it before
+# comparing.
+wait_scheduled_task() {
+    local name=$1
+    local result=267009
+    local deadline=$((SECONDS + 120))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        result=$(ssh_guest "if ((Get-ScheduledTask -TaskName '$name').State -eq 'Running') { 267009 } else { (Get-ScheduledTaskInfo -TaskName '$name').LastTaskResult }" | tr -d '\r\n')
+        case "$result" in
+            267009 | 267011) ;;
+            *)
+                printf '%s' "$result"
+                return 0
+                ;;
+        esac
+        sleep 2
+    done
+    vm_die "scheduled task $name did not finish within 2 minutes"
+}
+
+if [ "$stage" = acl ]; then
+    # The control interface SDDL allows SYSTEM and Administrators only. A
+    # scheduled task with -RunLevel Limited runs the same user under a filtered
+    # token, the closest reproducible stand-in for an unprivileged daemon. Its
+    # output goes to TEMP because a limited token cannot write to C:\ root.
+    acl_wrapper=$(mktemp)
+    trap 'rm -f "$acl_wrapper"' EXIT
+    cat >"$acl_wrapper" <<'EOF'
+$out = Join-Path $env:TEMP 'libretab-acl-check.out'
+& 'C:\libretab-host\target\release\examples\swdevice.exe' --control-only --modes 1024x768@60 *> $out
+exit $LASTEXITCODE
+EOF
+    scp -q "${SSH_OPTS[@]}" "$acl_wrapper" "$VM_USER@$VM_IP:C:/libretab-acl-check.ps1"
+
+    vm_log "checking that the control interface rejects a limited token"
+    ssh_guest 'Remove-Item (Join-Path $env:TEMP "libretab-acl-check.out") -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName "LibreTabAclCheck" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-acl-check.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName "LibreTabAclCheck" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabAclCheck"'
+
+    result=$(wait_scheduled_task LibreTabAclCheck)
+    output=$(ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-acl-check.out") -ErrorAction SilentlyContinue' || true)
+    printf '%s\n' "$output"
+    if [ "$result" = "0" ]; then
+        vm_die "the control interface accepted a limited token"
+    fi
+    case "$output" in
+        *"Access is denied"* | *"0x80070005"*) ;;
+        *) vm_die "the limited-token update failed for an unexpected reason (task exit $result)" ;;
+    esac
+    vm_log "control interface correctly rejected the limited token"
+    exit 0
+fi
+
+vm_log "checking the display in the console session"
+ssh_guest 'Remove-Item C:\check-display.out -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName "LibreTabDisplayCheck" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-run-check.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabDisplayCheck" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabDisplayCheck"'
+
+result=$(wait_scheduled_task LibreTabDisplayCheck)
 ssh_guest 'Get-Content C:\check-display.out'
+# A scheduled task reports the script's exit code as its last result. Any
+# non-zero value is a failed check even if the output looks incomplete.
+if [ "$result" != "0" ]; then
+    vm_die "display check failed (task exit $result)"
+fi
