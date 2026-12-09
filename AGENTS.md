@@ -19,6 +19,7 @@ Dev machine: CachyOS (KDE Plasma, Wayland) as the primary environment, Windows 1
 | `crates/libretab-proto` | Framing, Noise, messages. Shared with Android via UniFFI | Rust |
 | `crates/libretab-core` | Session, transports, pipelines | Rust |
 | `crates/libretab-display` | `DisplayBackend` trait; evdi (Linux), IddCx client (Windows) | Rust |
+| `crates/libretab-display-host` | Elevated Windows helper: owns the software device and frame ring, duplicates handles to the daemon (ADR-0034) | Rust |
 | `crates/libretab-encode` | `Encoder` trait; FFmpeg backend | Rust |
 | `crates/libretab-input` | uinput (Linux), pointer injection (Windows) | Rust |
 | `crates/libretab-media` | Virtual camera and audio | Rust |

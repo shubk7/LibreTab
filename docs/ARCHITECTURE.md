@@ -71,7 +71,7 @@ trait DisplayBackend {
 - Pure-Rust EDID 1.4 builder (`build_edid`) converts the tablet's mode list into Detailed Timing Descriptors (CVT Reduced Blanking) plus Standard Timings and a DisplayID 1.3 Type I extension when needed.
 - `FakeDisplay` generates deterministic moving BGRA frames, dirty rects, timeouts, and mode switches in memory so the host pipeline runs headless in CI.
 - Linux: evdi (`EvdiBackend`). Custom EDID carries the tablet's mode list. evdi is the Linux extend path; there is no compositor-native fallback (ADR-0003). KWin 6.7+ composites the evdi output with llvmpipe unless it is patched, so `packaging/kwin/` carries a small `GpuManager` fix (ADR-0030); the display backend itself stays compositor-agnostic.
-- Windows: IddCx driver, accessed via IOCTLs and an administrator-only shared frame ring (ADR-0033).
+- Windows: `WindowsDisplayBackend` talks to the elevated `libretab-display-host` over a local pipe, sets the monitor's modes through it and receives the IddCx ring's section/event as handles duplicated into the daemon (ADR-0034). The ring stays administrator-only; a generation change makes the backend re-attach.
 
 ### Encode (`libretab-encode`)
 `Encoder` trait with an FFmpeg backend (ADR-0021). The trait takes a borrowed BGRA or RGBA frame (stride-aware, no copy), writes zero or more `EncodedPacket`s into a caller-owned `Vec`, and has an explicit `flush`. It is `Send`, so the encoder can live on the writer thread.

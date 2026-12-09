@@ -57,7 +57,8 @@ jobs:
       - name: Windows host code (cargo check)
         run: |
           rustup target add x86_64-pc-windows-msvc
-          cargo check -p libretab-display --lib --example swdevice --target x86_64-pc-windows-msvc
+          cargo check -p libretab-display --lib --example swdevice --example display_client --target x86_64-pc-windows-msvc
+          cargo check -p libretab-display-host --target x86_64-pc-windows-msvc
 
       - name: Unit tests
         run: cargo nextest run --workspace

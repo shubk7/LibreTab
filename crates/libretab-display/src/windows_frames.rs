@@ -121,13 +121,95 @@ pub struct FrameStats {
     pub heartbeat_seen: i64,
 }
 
+/// A source of ring geometry for a consumer.
+///
+/// A directly attached consumer reads it from the control interface. A
+/// consumer that received duplicated handles from the privileged display
+/// helper reads it over the helper's local pipe instead, because it has no
+/// control handle of its own.
+pub trait FrameInfoSource: Send {
+    /// Current ring geometry; `generation` is 0 when no ring exists.
+    fn frame_info(&self) -> Result<FrameInfo, DisplayError>;
+}
+
+impl FrameInfoSource for IddCxControl {
+    fn frame_info(&self) -> Result<FrameInfo, DisplayError> {
+        IddCxControl::frame_info(self)
+    }
+}
+
+/// An opened section and event for a ring, before mapping.
+///
+/// The privileged display helper uses this to obtain handles it can duplicate
+/// into the daemon; the daemon maps them with [`WindowsFrameSource::from_handles`].
+pub struct RingHandles {
+    /// Shared-section handle, opened for read/write.
+    pub section: HANDLE,
+    /// Auto-reset ready event.
+    pub event: HANDLE,
+}
+
+impl Drop for RingHandles {
+    fn drop(&mut self) {
+        // SAFETY: both handles are owned by this value and closed at most once.
+        unsafe {
+            let _ = CloseHandle(self.section);
+            let _ = CloseHandle(self.event);
+        }
+    }
+}
+
+/// Open the current ring's section and event by name.
+///
+/// This is the privileged half of the frame transport: the objects are
+/// administrator-only, so only the display helper can call it. The daemon
+/// receives the handles duplicated into its process instead.
+///
+/// # Errors
+/// Returns [`DisplayError::Backend`] when the geometry is invalid or the
+/// section/event cannot be opened.
+pub fn open_ring_handles(info: FrameInfo) -> Result<RingHandles, DisplayError> {
+    validate(&info)?;
+    let section_name = wide(&format!("Global\\LibreTabFrames.{}", info.generation));
+    // SAFETY: the name is a live NUL-terminated UTF-16 string. Read/write is
+    // required because the consumer bumps the heartbeat in the header.
+    let section = unsafe {
+        OpenFileMappingW(
+            FILE_MAP_READ.0 | FILE_MAP_WRITE.0,
+            false,
+            PCWSTR(section_name.as_ptr()),
+        )
+    }
+    .map_err(|err| api_error("could not open the LibreTab frame section", &err))?;
+
+    let event_name = wide(&format!("Global\\LibreTabFramesReady.{}", info.generation));
+    // SAFETY: the name is a live NUL-terminated UTF-16 string.
+    let event = match unsafe {
+        OpenEventW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            PCWSTR(event_name.as_ptr()),
+        )
+    } {
+        Ok(handle) => handle,
+        Err(err) => {
+            // SAFETY: the section handle is owned here and closed once.
+            unsafe {
+                let _ = CloseHandle(section);
+            }
+            return Err(api_error("could not open the LibreTab frame event", &err));
+        }
+    };
+    Ok(RingHandles { section, event })
+}
+
 /// A consumer of the driver's shared frame ring.
 ///
 /// Attaching takes ownership of the control handle so the frame info and the
 /// control interface cannot drift apart. Only one consumer is supported; the
 /// driver reacts to the newest heartbeat.
 pub struct WindowsFrameSource {
-    control: IddCxControl,
+    info_source: Box<dyn FrameInfoSource>,
     mapping: HANDLE,
     ready: HANDLE,
     view: MEMORY_MAPPED_VIEW_ADDRESS,
@@ -158,10 +240,10 @@ pub struct ConsumerStats {
     pub retries: u64,
 }
 
-// SAFETY: the handles and the mapping are owned by this value and only used by
-// `next_frame`/`Drop`. The ring is produced by the driver with its own
-// synchronization (seqlock), and the heartbeat is the only value this side
-// writes. Moving ownership between threads does not introduce concurrency.
+// SAFETY: the handles in this value were transferred to it. The ring is
+// produced by the driver with its own synchronization (seqlock), and the
+// heartbeat is the only value this side writes. Moving ownership between
+// threads does not introduce concurrency.
 unsafe impl Send for WindowsFrameSource {}
 
 impl WindowsFrameSource {
@@ -225,12 +307,6 @@ impl WindowsFrameSource {
         }
     }
 
-    /// The control handle, for mode updates that belong to the same session.
-    #[must_use]
-    pub fn control(&self) -> &IddCxControl {
-        &self.control
-    }
-
     fn try_open(control: IddCxControl, info: FrameInfo) -> Result<Opened, DisplayError> {
         validate(&info)?;
 
@@ -286,7 +362,7 @@ impl WindowsFrameSource {
         };
 
         let source = Self {
-            control,
+            info_source: Box::new(control),
             mapping,
             ready,
             view,
@@ -304,6 +380,63 @@ impl WindowsFrameSource {
         // Dropping the source on a mismatch closes every handle.
         source.verify_header()?;
         Ok(Opened::Ready(source))
+    }
+
+    /// Attach to a ring whose section and event handles were duplicated into
+    /// this process by the privileged display helper.
+    ///
+    /// The handles are owned by the returned source and closed on drop.
+    ///
+    /// # Errors
+    /// Returns [`DisplayError::Backend`] when the geometry is invalid or the
+    /// section header does not match the helper's frame info.
+    pub fn from_handles(
+        mapping: HANDLE,
+        ready: HANDLE,
+        info: FrameInfo,
+        info_source: Box<dyn FrameInfoSource>,
+    ) -> Result<Self, DisplayError> {
+        if let Err(err) = validate(&info) {
+            // SAFETY: both handles were transferred to this function.
+            unsafe {
+                let _ = CloseHandle(ready);
+                let _ = CloseHandle(mapping);
+            }
+            return Err(err);
+        }
+        // SAFETY: `mapping` is a live section handle and a zero size maps the
+        // whole object.
+        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0) };
+        if view.Value.is_null() {
+            // SAFETY: both handles are owned here and closed once.
+            unsafe {
+                let _ = CloseHandle(ready);
+                let _ = CloseHandle(mapping);
+            }
+            return Err(last_error(
+                "could not map the duplicated LibreTab frame section",
+            ));
+        }
+
+        let source = Self {
+            info_source,
+            mapping,
+            ready,
+            view,
+            info,
+            staging: vec![0_u8; info.stride as usize * info.height as usize],
+            full_rect: DirtyRect::full(info.width, info.height),
+            sequence: 0,
+            last_qpc_ready: 0,
+            empty_waits: 0,
+            heartbeat: 0,
+            wake_count: 0,
+            timeout_count: 0,
+            retry_count: 0,
+        };
+        // Dropping the source on a mismatch closes every handle.
+        source.verify_header()?;
+        Ok(source)
     }
 
     /// Wait up to `timeout` for a frame newer than the last one returned.
@@ -508,7 +641,7 @@ impl WindowsFrameSource {
     }
 
     fn check_generation(&mut self) -> Result<(), DisplayError> {
-        let info = self.control.frame_info()?;
+        let info = self.info_source.frame_info()?;
         if info.generation != self.info.generation {
             return Err(stale());
         }
@@ -576,7 +709,7 @@ fn validate(info: &FrameInfo) -> Result<(), DisplayError> {
 }
 
 fn stale() -> DisplayError {
-    DisplayError::Backend("the display was re-created; reopen the frame source".into())
+    DisplayError::Stale
 }
 
 fn is_not_found(error: &windows::core::Error) -> bool {

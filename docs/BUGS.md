@@ -72,8 +72,22 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-051 | fixed | testing (VM) | Windows 11 | A failing `check-display.ps1` still exited the scheduled task with 0, so the VM harness accepted a bad display | this commit |
 | B-052 | fixed | testing (VM) | Windows 11 | The display-check polling compared CRLF over SSH against `267009`/`0`, so a successful probe was reported as "still running" | this commit |
 | B-053 | fixed | testing (VM) | Windows 11 | The frame harness captured one frame because the animation script threw before showing its window, leaving the virtual display static | this commit |
+| B-054 | fixed | build | Windows 11 | The VM helper stage had no `libretab-display-host.exe` because `cargo build --example` builds only examples of the named package, not its binaries | this commit |
 
 ## Entries
+
+### B-054: The helper stage had no helper binary to start
+- Status: fixed
+- Area: build / VM harness
+- Platform: Windows 11 guest
+- Found: 2026-12-09, the first `just vm-driver win11 helper` run.
+- Steps to reproduce: build the workspace with the old recipe (`cargo build --release -p libretab-display --example swdevice --example display_client`) and start `C:\libretab-host\target\release\libretab-display-host.exe`.
+- Expected: the helper binary exists because the workspace package is a dependency of the build.
+- Actual: the scheduled task started, `C:\libretab-helper.log` stayed empty and the harness reported "the display helper did not start"; the release directory contained `examples\display_client.exe` but no `libretab-display-host.exe`.
+- Evidence: `Get-ChildItem C:\libretab-host\target\release` after the build; the scheduled task reached `Running` with no matching process because PowerShell failed to resolve the executable path.
+- Root cause: `cargo build --example X` only builds example targets of the selected package (and its dependencies as libraries). It does not build the binaries of other workspace members, so `libretab-display-host` was never compiled into the guest.
+- Fix: `scripts/vm/driver.sh` now also runs `cargo build --release -p libretab-display-host`; CI checks the same package for the Windows target.
+- Regression test: `just vm-driver win11 helper` starts the helper, captures 120+ frames through the limited client at 2000x1200 and re-attaches across a live switch to 1920x1080.
 
 ### B-053: The frame harness captured one frame because the animation window never appeared
 - Status: fixed

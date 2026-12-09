@@ -3098,6 +3098,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libretab-display-host"
+version = "0.1.0"
+dependencies = [
+ "libretab-display",
+ "libretab-proto",
+ "tracing",
+ "tracing-subscriber",
+ "windows",
+]
+
+[[package]]
 name = "libretab-encode"
 version = "0.1.0"
 dependencies = [

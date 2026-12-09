@@ -52,7 +52,8 @@ lint:
 # Type-check Windows-only host code (no Windows linker needed)
 check-windows:
     rustup target add x86_64-pc-windows-msvc
-    cargo check -p libretab-display --lib --example swdevice --target x86_64-pc-windows-msvc
+    cargo check -p libretab-display --lib --example swdevice --example display_client --target x86_64-pc-windows-msvc
+    cargo check -p libretab-display-host --target x86_64-pc-windows-msvc
 
 # Unit and integration tests
 test:

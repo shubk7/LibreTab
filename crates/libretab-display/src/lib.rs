@@ -17,7 +17,11 @@ mod frame;
 #[cfg(windows)]
 mod swdevice;
 #[cfg(windows)]
+mod windows_backend;
+#[cfg(windows)]
 mod windows_frames;
+#[cfg(windows)]
+pub mod windows_helper;
 
 use std::time::Duration;
 
@@ -33,7 +37,14 @@ pub use libretab_encode::PixelFormat;
 #[cfg(windows)]
 pub use swdevice::{IddCxControl, IddCxDevice};
 #[cfg(windows)]
-pub use windows_frames::{ConsumerStats, FrameInfo, FrameStats, WindowsFrameSource};
+pub use windows_backend::WindowsDisplayBackend;
+#[cfg(windows)]
+pub use windows_frames::{
+    ConsumerStats, FrameInfo, FrameInfoSource, FrameStats, RingHandles, WindowsFrameSource,
+    open_ring_handles,
+};
+#[cfg(windows)]
+pub use windows_helper::{FrameHandles, HelperClient, SharedHelperClient};
 
 /// A host virtual display backend.
 ///

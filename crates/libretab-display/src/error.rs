@@ -71,6 +71,11 @@ pub enum DisplayError {
     #[error("maximum number of virtual outputs reached")]
     TooManyOutputs,
 
+    /// The display was re-created with a new ring; the caller must reopen the
+    /// frame source.
+    #[error("the display was re-created; reopen the frame source")]
+    Stale,
+
     /// An OS or driver error from the underlying backend.
     #[error("display backend error: {0}")]
     Backend(String),

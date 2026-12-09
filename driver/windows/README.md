@@ -36,9 +36,20 @@ pixel handling stays in Rust.
 
 Not implemented yet:
 
-- The privileged host forwarding frames to an unprivileged daemon, if R-016
-  chooses that split; the ring's security descriptor is SYSTEM/Administrators,
-  the same as the control interface.
+- The helper's per-user logon-task registration in a user-facing installer, and
+  wiring `WindowsDisplayBackend` into the daemon's backend selection. Until
+  then the VM harness starts the helper and runs the `display_client` example;
+  the helper and backend themselves are implemented.
+
+## Privileged host
+
+`crates/libretab-display-host` is the elevated process that owns the device and
+the ring (ADR-0034). `crates/libretab-display/src/windows_backend.rs` is the
+daemon-side `DisplayBackend`; it connects to `\\.\pipe\LibreTabDisplayHost`,
+applies modes, receives the ring as handles duplicated into its own process and
+re-attaches after a generation change. `examples/display_client.rs` is a
+standalone unprivileged capture client, and `just vm-driver win11 helper` runs
+that path end to end.
 
 ## Layout
 
@@ -75,6 +86,7 @@ just vm-driver win11 install  # build, test-sign, stage, bind to a test device
 just vm-driver win11 check    # console-session probe: 2000x1200@60 is offered and accepted
 just vm-driver win11 acl      # a limited token must be denied control access
 just vm-driver win11 frames   # animate the desktop, assert frames and a live mode switch
+just vm-driver win11 helper   # unprivileged client through the elevated helper, incl. re-attach
 ```
 
 To exercise a live mode change, pass the same list to the control client and
@@ -112,6 +124,14 @@ console session to keep the desktop changing, then runs
 `swdevice.exe --capture 5` over SSH. Capture also needs elevation because the
 frame section allows SYSTEM and Administrators only. A static desktop produces
 no new frames by design, so the stage fails if the animation is not visible.
+
+`helper` is the same test through the production split (ADR-0034): the elevated
+`libretab-display-host` owns the device and ring, and `display_client.exe` runs
+from a `-RunLevel Limited` task. The client never touches the control interface
+or the section by name; it asks the helper for the ring and maps the handles the
+helper duplicated into its process. The stage checks 2000x1200, then keeps the
+client running across a switch to 1920x1080 so the backend's generation
+re-attach is exercised. The helper's log is `C:\libretab-helper.log`.
 
 `SwDeviceCreate` requires administrator access, and the display probe needs
 the interactive console session; SSH lands in session 0, which has no displays.

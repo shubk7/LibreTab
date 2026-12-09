@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and check the Windows IddCx driver in the persistent dev VM.
 #
-# Usage: driver.sh <vm> [build|install|check|acl|frames]
+# Usage: driver.sh <vm> [build|install|check|acl|frames|helper]
 #
 # build   copies driver/windows and the Rust workspace into the guest, then
 #         compiles the driver and the SoftwareDevice host with the toolchain
@@ -13,6 +13,8 @@
 # acl     proves the control interface rejects a non-elevated caller
 # frames  animates the console desktop and asserts the frame ring delivers
 #         frames to the Rust host (size, rate and changing content)
+# helper  runs the privileged display helper elevated and an unprivileged
+#         client through it; asserts frames arrive and survive a mode change
 #
 # The dev overlay keeps the toolchain between runs; the base image is never
 # modified.
@@ -24,11 +26,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 vm=${1:-}
 stage=${2:-build}
-[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames]"
-# acl and frames only need the installed device and the built host.
+[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames|helper]"
+# acl, frames and helper only need the installed device and the built host.
 case "$stage" in
-    build | install | check | acl | frames) ;;
-    *) vm_die "unknown stage '$stage' (expected build, install, check, acl or frames)" ;;
+    build | install | check | acl | frames | helper) ;;
+    *) vm_die "unknown stage '$stage' (expected build, install, check, acl, frames or helper)" ;;
 esac
 
 load_env
@@ -65,10 +67,10 @@ ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-build
 
 # Windows locks the running executable. Stop the previous host before linking,
 # not just before driver installation (B-047).
-ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDeviceHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "swdevice" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2'
+ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDeviceHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-ScheduledTask -TaskName "LibreTabDisplayHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "swdevice" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Get-Process -Name "libretab-display-host" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2'
 
 vm_log "building the Rust software-device host"
-ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-display --example swdevice; if ($LASTEXITCODE -ne 0) { throw "Rust host build failed (exit $LASTEXITCODE)" }'
+ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-display --example swdevice --example display_client; if ($LASTEXITCODE -ne 0) { throw "Rust host build failed (exit $LASTEXITCODE)" }; cargo build --release -p libretab-display-host; if ($LASTEXITCODE -ne 0) { throw "Display helper build failed (exit $LASTEXITCODE)" }'
 
 if [ "$stage" = build ]; then
     vm_log "driver built; package is C:\\libretab-driver\\x64\\Release\\LibreTabIdd"
@@ -253,7 +255,163 @@ POWERSHELL
     exit 0
 fi
 
-vm_log "checking the display in the console session"
+if [ "$stage" = helper ]; then
+    # Run the privileged helper elevated and the capture client with a limited
+    # token, in the same console session. The client never opens the control
+    # interface or the admin-only section: it only talks to the helper's pipe
+    # and maps the handles duplicated into its process (ADR-0034).
+    helper_modes=${LIBRETAB_HELPER_MODES:-2000x1200@60,1920x1080@60,1024x768@60}
+    capture_seconds=${LIBRETAB_CAPTURE_SECONDS:-5}
+    case "$helper_modes" in
+        *[!0-9A-Za-z@.,xX]*) vm_die "display mode strings may only contain letters, digits, @, x, . and ," ;;
+    esac
+
+    vm_log "stopping the direct device host so the helper can own the display"
+    ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDeviceHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "swdevice" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; exit 0'
+
+    helper_wrapper=$(mktemp)
+    client_wrapper=$(mktemp)
+    client_start_wrapper=$(mktemp)
+    trap 'rm -f "$helper_wrapper" "$client_wrapper" "$client_start_wrapper"' EXIT
+    cat >"$helper_wrapper" <<POWERSHELL
+\$out = 'C:\\libretab-helper.log'
+Remove-Item \$out -ErrorAction SilentlyContinue
+& 'C:\\libretab-host\\target\\release\\libretab-display-host.exe' --modes '${helper_modes}' *> \$out
+exit \$LASTEXITCODE
+POWERSHELL
+    cat >"$client_wrapper" <<POWERSHELL
+param([int]\$Seconds = ${capture_seconds})
+\$out = Join-Path \$env:TEMP 'libretab-helper-client.out'
+Remove-Item \$out -ErrorAction SilentlyContinue
+& 'C:\\libretab-host\\target\\release\\examples\\display_client.exe' --seconds \$Seconds --modes '${helper_modes}' *> \$out
+exit \$LASTEXITCODE
+POWERSHELL
+    cat >"$client_start_wrapper" <<'POWERSHELL'
+param([int]$Seconds = 5)
+Remove-Item (Join-Path $env:TEMP 'libretab-helper-client.out') -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'LibreTabDisplayClient' -Confirm:$false -ErrorAction SilentlyContinue
+$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-helper-client.ps1 -Seconds $Seconds"
+$p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName 'LibreTabDisplayClient' -Action $a -Principal $p -Force | Out-Null
+Start-ScheduledTask -TaskName 'LibreTabDisplayClient'
+POWERSHELL
+    scp -q "${SSH_OPTS[@]}" "$helper_wrapper" "$VM_USER@$VM_IP:C:/libretab-helper-run.ps1"
+    scp -q "${SSH_OPTS[@]}" "$client_wrapper" "$VM_USER@$VM_IP:C:/libretab-helper-client.ps1"
+    scp -q "${SSH_OPTS[@]}" "$client_start_wrapper" "$VM_USER@$VM_IP:C:/libretab-helper-client-start.ps1"
+
+    vm_log "starting the privileged display helper"
+    ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabDisplayHost" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-helper-run.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabDisplayHost" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabDisplayHost"'
+    helper_ready=0
+    for _ in $(seq 1 15); do
+        if ssh_guest 'if (Get-Process -Name "libretab-display-host" -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }'; then
+            helper_ready=1
+            break
+        fi
+        sleep 2
+    done
+    if [ "$helper_ready" -ne 1 ]; then
+        ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDisplayHost" | Format-List State; Get-ScheduledTaskInfo -TaskName "LibreTabDisplayHost" | Format-List LastTaskResult,LastRunTime; Get-Content C:\libretab-helper.log -ErrorAction SilentlyContinue' || true
+        vm_die "the display helper did not start"
+    fi
+    # Device creation can finish after the process appears; give the pipe a
+    # moment before the first client (which retries its own connect).
+    sleep 4
+
+    switch_helper_mode() {
+        local target=$1 wrapper result
+        wrapper=$(mktemp)
+        cat >"$wrapper" <<POWERSHELL
+& 'C:\\libretab-check-display.ps1' -ExpectedModes '${helper_modes}' -TargetMode '${target}' *> (Join-Path \$env:TEMP 'libretab-helper-mode.out')
+exit \$LASTEXITCODE
+POWERSHELL
+        scp -q "${SSH_OPTS[@]}" "$wrapper" "$VM_USER@$VM_IP:C:/libretab-helper-mode.ps1"
+        rm -f "$wrapper"
+        vm_log "switching the display to $target"
+        ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabHelperMode" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-helper-mode.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabHelperMode" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabHelperMode"'
+        result=$(wait_scheduled_task LibreTabHelperMode)
+        if [ "$result" != "0" ]; then
+            ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-helper-mode.out") -ErrorAction SilentlyContinue' || true
+            vm_die "switching to $target failed (task exit $result)"
+        fi
+        sleep 2
+    }
+
+    # Windows remembers the monitor's last mode. Pin the baseline so the test
+    # does not depend on state left by a previous run, and so the animation
+    # window lands on the virtual display.
+    switch_helper_mode 2000x1200@60
+
+    vm_log "animating the desktop on the virtual display"
+    ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabAnimate" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-animate-desktop.ps1 -Seconds 90"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName "LibreTabAnimate" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabAnimate"'
+    sleep 3
+
+    # Start a client run without waiting; `check_helper_output` waits for it.
+    start_helper_client() {
+        local seconds=$1
+        ssh_guest "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\libretab-helper-client-start.ps1 -Seconds ${seconds}"
+    }
+
+    helper_output=
+    check_helper_output() {
+        local expected=$1
+        local result geometry frames distinct
+        result=$(wait_scheduled_task LibreTabDisplayClient)
+        helper_output=$(ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-helper-client.out") -ErrorAction SilentlyContinue' || true)
+        printf '%s\n' "$helper_output"
+        if [ "$result" != "0" ]; then
+            vm_die "the unprivileged client failed through the helper (task exit $result)"
+        fi
+        geometry=$(printf '%s\n' "$helper_output" | sed -n 's/.*geometry=\([0-9]*x[0-9]*\)@.*/\1/p' | head -1)
+        frames=$(printf '%s\n' "$helper_output" | sed -n 's/.*captured \([0-9]*\) frames.*/\1/p' | head -1)
+        distinct=$(printf '%s\n' "$helper_output" | sed -n 's/.*with \([0-9]*\) distinct samples.*/\1/p' | head -1)
+        if [ "$geometry" != "$expected" ]; then
+            vm_die "the helper client reported ${geometry:-no geometry}, expected $expected"
+        fi
+        if [ -z "$frames" ] || [ "$frames" -lt 20 ]; then
+            vm_die "the helper delivered too few frames (${frames:-none}); is the desktop animated?"
+        fi
+        if [ -z "$distinct" ] || [ "$distinct" -lt 2 ]; then
+            vm_die "the frames captured through the helper never changed"
+        fi
+    }
+
+    capture_through_helper() {
+        local expected=$1
+        vm_log "capturing $capture_seconds s through the helper at $expected"
+        start_helper_client "$capture_seconds"
+        check_helper_output "$expected"
+    }
+
+    # Keep one client running across a live mode change: the driver creates a
+    # new ring generation, so the same process must re-attach through the
+    # helper (which re-duplicates the new handles) and keep delivering frames.
+    capture_across_mode_change() {
+        local target=$1
+        local expected=$2
+        vm_log "capturing through the helper while switching to $target"
+        start_helper_client 25
+        sleep 4
+        switch_helper_mode "$target"
+        check_helper_output "$expected"
+        case "$helper_output" in
+            *2000x1200*) ;;
+            *) vm_die "the client never captured at 2000x1200 before the switch" ;;
+        esac
+        case "$helper_output" in
+            *"$expected"*) ;;
+            *) vm_die "the client never re-attached at $expected" ;;
+        esac
+    }
+
+    capture_through_helper 2000x1200
+    capture_across_mode_change 1920x1080@60 1920x1080
+    switch_helper_mode 2000x1200@60
+
+    ssh_guest 'Get-ScheduledTask -TaskName "LibreTabAnimate" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-ScheduledTask -TaskName "LibreTabDisplayHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "libretab-display-host" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
+    vm_log "the privileged helper path delivered frames and survived a mode change"
+    exit 0
+fi
+
 ssh_guest 'Remove-Item C:\check-display.out -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName "LibreTabDisplayCheck" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-run-check.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabDisplayCheck" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabDisplayCheck"'
 
 result=$(wait_scheduled_task LibreTabDisplayCheck)
