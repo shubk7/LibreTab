@@ -32,7 +32,8 @@ use windows::Win32::Devices::Enumeration::Pnp::{
     SwDeviceClose, SwDeviceCreate, SwDeviceSetLifetime,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, E_ACCESSDENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_WRITE, HANDLE,
+    CloseHandle, E_ACCESSDENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ,
+    GENERIC_WRITE, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -41,6 +42,7 @@ use windows::Win32::System::IO::DeviceIoControl;
 use windows::core::{Error, GUID, HRESULT, PCWSTR, w};
 
 use crate::DisplayError;
+use crate::windows_frames::FrameInfo;
 
 const ENUMERATOR_NAME: &str = "LibreTab";
 const INSTANCE_ID: &str = "LibreTabIdd";
@@ -58,6 +60,9 @@ const CONTROL_OPEN_RETRY: Duration = Duration::from_millis(100);
 const CONTROL_INTERFACE: GUID = GUID::from_u128(0x56577cb7_ab12_4691_ae87_e9f1cb58a2f9);
 const CONTROL_VERSION: u32 = 1;
 const IOCTL_SET_MODES: u32 = 0x0022_a000;
+const IOCTL_GET_FRAME_INFO: u32 = 0x0022_6004;
+// Must match driver/windows/Control.h.
+const FRAME_ABI_VERSION: u32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -313,7 +318,7 @@ impl IddCxControl {
         let handle = match unsafe {
             CreateFileW(
                 PCWSTR(path.as_ptr()),
-                GENERIC_WRITE.0,
+                (GENERIC_READ | GENERIC_WRITE).0,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 None,
                 OPEN_EXISTING,
@@ -365,6 +370,39 @@ impl IddCxControl {
             )
         }
         .map_err(|err| api_error("the driver rejected the mode update", &err))
+    }
+}
+
+impl IddCxControl {
+    /// Read the geometry of the driver's current frame ring.
+    ///
+    /// A `generation` of 0 means no swap chain is assigned, so there is
+    /// nothing to read until the monitor is active.
+    ///
+    /// # Errors
+    /// Returns [`DisplayError::Backend`] if the driver rejects the request or
+    /// the interface disappeared.
+    pub fn frame_info(&self) -> Result<FrameInfo, DisplayError> {
+        let version = FRAME_ABI_VERSION;
+        let mut info = FrameInfo::default();
+        let mut returned = 0_u32;
+        // SAFETY: the input is a live u32 and the output is a live
+        // `FrameInfo`; both match the sizes passed. The call is synchronous
+        // with no overlapped state.
+        unsafe {
+            DeviceIoControl(
+                self.handle,
+                IOCTL_GET_FRAME_INFO,
+                Some((&version as *const u32).cast()),
+                size_of::<u32>() as u32,
+                Some((&mut info as *mut FrameInfo).cast()),
+                size_of::<FrameInfo>() as u32,
+                Some(&mut returned),
+                None,
+            )
+        }
+        .map_err(|err| api_error("could not read the LibreTab frame ring", &err))?;
+        Ok(info)
     }
 }
 
@@ -474,7 +512,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn api_error(action: &str, err: &Error) -> DisplayError {
+pub(crate) fn api_error(action: &str, err: &Error) -> DisplayError {
     let mut message = format!("{action}: {err}");
     if err.code() == E_ACCESSDENIED {
         message.push_str("; administrator access is required");

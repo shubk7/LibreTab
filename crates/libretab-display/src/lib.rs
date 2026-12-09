@@ -16,6 +16,8 @@ mod fake;
 mod frame;
 #[cfg(windows)]
 mod swdevice;
+#[cfg(windows)]
+mod windows_frames;
 
 use std::time::Duration;
 
@@ -30,6 +32,8 @@ pub use frame::{CapturedFrame, DirtyRect};
 pub use libretab_encode::PixelFormat;
 #[cfg(windows)]
 pub use swdevice::{IddCxControl, IddCxDevice};
+#[cfg(windows)]
+pub use windows_frames::{ConsumerStats, FrameInfo, FrameStats, WindowsFrameSource};
 
 /// A host virtual display backend.
 ///
