@@ -112,7 +112,9 @@ jobs:
 
   windows:
     name: Windows (IddCx driver and bundle)
-    runs-on: windows-latest
+    # VS 2022, not windows-latest: the WDK 26100 extension registers the
+    # WindowsUserModeDriver10.0 toolset only for Visual Studio 2022 (B-058).
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
 

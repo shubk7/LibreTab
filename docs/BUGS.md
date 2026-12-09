@@ -76,8 +76,22 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-055 | fixed | ipc | Windows 11 | Both named-pipe servers read `GetLastError` after `LocalFree`, so a failed `CreateNamedPipe` could report the wrong error and miss "already running" | this commit |
 | B-056 | fixed | cli | Windows 11 | `libretab doctor` ran the Linux-only evdi and DRM checks on Windows, reporting two blocking failures on a correct install instead of checking the IddCx helper | `5a9f6cd` |
 | B-057 | fixed | packaging | Windows 11 | The bundle's `install.ps1` treated pnputil's 259 "package already staged, nothing changed" as a failure, so reinstalling over an existing package aborted before registering the helper | `5a9f6cd` |
+| B-058 | fixed | ci | windows-latest | The Windows CI job looked for the driver toolset in VS 2022's `v170` directory, but `windows-latest` now installs VS 18, where the WDK 26100 extension does not register it | this commit |
 
 ## Entries
+
+### B-058: The Windows CI toolchain assumed Visual Studio 2022 on windows-latest
+- Status: fixed
+- Area: ci / driver build
+- Platform: GitHub `windows-latest` runner
+- Found: 2026-12-09, the first run of the new `Windows (IddCx driver and bundle)` job (run 48305210151).
+- Steps to reproduce: run `scripts/windows/ci-toolchain.ps1` on `windows-latest`.
+- Expected: the 26100 WDK install leaves a usable `WindowsUserModeDriver10.0` toolset.
+- Actual: the WDK installed and `IddCx.h` appeared, but the script failed with "driver toolchain is incomplete: ...\Microsoft Visual Studio\18\Enterprise\MSBuild\Microsoft\VC\v170\...\WindowsUserModeDriver10.0 is missing after the kit install".
+- Evidence: the failed step's log names `C:\Program Files\Microsoft Visual Studio\18\Enterprise`.
+- Root cause: `windows-latest` moved to Visual Studio 18. The WDK 26100 VS extension registers the driver toolset for Visual Studio 2022 only, and the script also hardcoded VS 2022's `v170` VC directory.
+- Fix: the job runs on `windows-2022`, the toolchain script selects VS 2022 through vswhere's `-version '[17.0,18.0)'` and discovers the VC directory instead of assuming `v170`, and `build-driver.ps1` prefers VS 2022's MSBuild before falling back to any version.
+- Regression test: the CI job itself; it fails if the toolset is not registered.
 
 ### B-057: Reinstalling the bundle failed on pnputil's "nothing changed" code
 - Status: fixed

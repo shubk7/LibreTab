@@ -43,11 +43,17 @@ if (-not (Test-Path $vswhere)) {
     throw "vswhere was not found at $vswhere; this script needs a full Visual Studio 2022 (the dev VM uses 'just vm-toolchain win11' instead)"
 }
 
-$vsPath = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+# Pin Visual Studio 2022: the WDK 26100 extension registers the driver toolset
+# for VS 2022, and windows-latest now installs VS 18 instead (B-058).
+$vsArgs = @('-latest', '-products', '*', '-version', '[17.0,18.0)', '-requires', 'Microsoft.Component.MSBuild')
+$vsPath = & $vswhere @vsArgs -property installationPath
 if (-not $vsPath) {
-    throw 'no Visual Studio with MSBuild was found'
+    throw 'no Visual Studio 2022 with MSBuild was found; the WDK 26100 toolset needs VS 2022'
 }
-$toolset = Join-Path $vsPath 'MSBuild\Microsoft\VC\v170\Platforms\x64\PlatformToolsets\WindowsUserModeDriver10.0'
+# The VC directory is v170 on VS 2022; do not hardcode it in case that changes.
+$toolset = Get-ChildItem (Join-Path $vsPath 'MSBuild\Microsoft\VC') -Directory -ErrorAction SilentlyContinue |
+    ForEach-Object { Join-Path $_.FullName 'Platforms\x64\PlatformToolsets\WindowsUserModeDriver10.0' } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
 Write-Step "Visual Studio: $vsPath"
 
 if (-not (Test-Path (Join-Path $kits "Include\$sdkVersion\um\Windows.h"))) {
@@ -72,14 +78,14 @@ if (-not (Test-Path $iddcx)) {
     Write-Step 'WDK (IddCx.h) already present'
 }
 
-foreach ($path in @($iddcx, $toolset)) {
-    if (-not (Test-Path $path)) {
-        throw "driver toolchain is incomplete: $path is missing after the kit install"
-    }
+if (-not (Test-Path $iddcx)) {
+    throw "IddCx headers are still missing at $iddcx after the kit install"
+}
+if (-not $toolset) {
+    throw 'the WindowsUserModeDriver10.0 toolset is missing after the WDK install; the WDK 26100 extension only registers it for Visual Studio 2022'
 }
 
-$msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild `
-    -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+$msbuild = & $vswhere @vsArgs -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
 Write-Step "MSBuild: $msbuild"
 Write-Step "IddCx headers: $iddcx"
 Write-Step "Driver toolset: $toolset"

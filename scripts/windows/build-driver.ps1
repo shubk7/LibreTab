@@ -24,8 +24,15 @@ $msbuild = 'C:\BuildTools\MSBuild\Current\Bin\MSBuild.exe'
 if (-not (Test-Path $msbuild)) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (Test-Path $vswhere) {
-        $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild `
-            -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+        # Prefer VS 2022, the version the WDK 26100 toolset registers for
+        # (B-058); fall back to whatever is installed otherwise.
+        $msbuild = & $vswhere -latest -products * -version '[17.0,18.0)' `
+            -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' |
+            Select-Object -First 1
+        if (-not $msbuild) {
+            $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild `
+                -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+        }
     }
 }
 if (-not $msbuild -or -not (Test-Path $msbuild)) {
