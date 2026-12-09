@@ -17,16 +17,28 @@ pixel handling stays in Rust.
   uses `IddCxMonitorUpdateModes`; a new mode grows the description and
   re-creates the monitor, because the OS lists only the intersection of the
   description and target modes (ADR-0032).
-- Responds to mode commits with success, so the user can pick a mode in Windows
-  settings.
+- Responds to mode commits with success and records the committed refresh rate,
+  so the user can pick a mode in Windows settings and the host sees the real
+  rate in the frame header.
 - Consumes the swap chain (`SwapChainProcessor`): a worker thread creates a
-  D3D11 device on the render adapter and acquires/finishes every presented
-  frame. The pixels are dropped; the monitor shows a black desktop.
+  D3D11 device on the render adapter, acquires/finishes every presented frame,
+  copies changed frames into a staging texture and publishes them through
+  `FrameSink` (below). Idle re-presents and protected surfaces are skipped.
+- Publishes frames through an administrator-only shared ring (`FrameSink`,
+  `Control.h`, ADR-0033): `Global\LibreTabFrames.<generation>` holds a
+  4096-byte header plus three seqlock slots of BGRA pixels, and
+  `Global\LibreTabFramesReady.<generation>` is an auto-reset event. The Rust
+  consumer (`crates/libretab-display/src/windows_frames.rs`) maps both, copies
+  the newest complete slot and bumps a heartbeat so the driver only copies
+  while a consumer is alive. A size change bumps the generation so a consumer
+  can never read a differently sized ring; the consumer reloads geometry from
+  `GET_FRAME_INFO`.
 
 Not implemented yet:
 
-- Forwarding the acquired surface to the daemon (D3D11 shared texture plus a
-  data channel).
+- The privileged host forwarding frames to an unprivileged daemon, if R-016
+  chooses that split; the ring's security descriptor is SYSTEM/Administrators,
+  the same as the control interface.
 
 ## Layout
 
@@ -36,6 +48,7 @@ Not implemented yet:
 | `Driver.h` | Contexts and WDF context accessors |
 | `Control.h` | Local host/driver IOCTL ABI shared with `libretab-display` |
 | `Modes.h` | Default mode list and signal-info helper |
+| `FrameSink.cpp` | Shared-ring creation, seqlock publishing and heartbeat gating |
 | `SwapChainProcessor.cpp` | Worker that consumes frames from the monitor's swap chain |
 | `LibreTabIdd.inf` | UMDF/IddCx INF; hardware IDs `Root\LibreTabIdd` and `LibreTabIdd` |
 | `LibreTabIdd.vcxproj` | WDK project: UMDF 2.25, IddCx 1.4, Spectre mitigation |
@@ -61,6 +74,7 @@ just vm-driver win11 build  # driver + Rust host; driver package in C:\libretab-
 just vm-driver win11 install  # build, test-sign, stage, bind to a test device
 just vm-driver win11 check    # console-session probe: 2000x1200@60 is offered and accepted
 just vm-driver win11 acl      # a limited token must be denied control access
+just vm-driver win11 frames   # animate the desktop, assert frames and a live mode switch
 ```
 
 To exercise a live mode change, pass the same list to the control client and
@@ -92,6 +106,12 @@ mode as both 59 and 60, as it does for a real monitor.
 elevated interactive scheduled task, creates `SWD\LibreTab\LibreTabIdd` with
 hardware ID `Root\LibreTabIdd`, and keeps the handle open. PnP binds the staged
 package automatically. Closing the process removes the monitor.
+
+`frames` additionally starts `scripts/windows/animate-desktop.ps1` in the
+console session to keep the desktop changing, then runs
+`swdevice.exe --capture 5` over SSH. Capture also needs elevation because the
+frame section allows SYSTEM and Administrators only. A static desktop produces
+no new frames by design, so the stage fails if the animation is not visible.
 
 `SwDeviceCreate` requires administrator access, and the display probe needs
 the interactive console session; SSH lands in session 0, which has no displays.

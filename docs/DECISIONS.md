@@ -206,6 +206,20 @@ Consequences: Mid-session mode changes behave like unplugging and replugging a m
 
 ---
 
+## ADR-0033: The IddCx driver publishes frames through a shared-memory ring
+
+Status: Accepted (verified in the Windows 11 VM, 2026-12-09)
+Context: ADR-0031 left frame delivery to the host open, and PLATFORMS.md said "shared D3D11 textures + IOCTLs". A UMDF driver receives an `IDXGIResource` per acquired swap-chain frame that is valid only until `FinishFrame`, and a D3D11 texture in the WUDF host cannot be handed to another process as an `NT` handle in a supported way. The producer therefore has to copy the pixels somewhere userspace can read. Two further needs shape the copy: a static desktop re-presents the same frame, so publishing every acquire would waste a full-frame copy and a wake-up, and a stopped consumer must not cost a readback per refresh. The desktop image is also sensitive: an ordinary user must not be able to read it.
+Decision: The driver copies each new frame into a named section, `Global\LibreTabFrames.<generation>`, and signals an auto-reset event, `Global\LibreTabFramesReady.<generation>`. The generation comes from `GetTickCount64` plus an atomic counter, so a restarted host never reuses a name a consumer still holds; the driver retries a few times when a name is already taken. The section starts with a 4096-byte header (`LibreTabFrameHeader`, ABI version 1) followed by three slots; each slot has a 64-byte header and the BGRA pixels. The driver writes the next slot and publishes it with a seqlock (odd sequence while writing, even when complete); the consumer copies the newest complete slot, re-reads the sequence and discards the copy if it changed. Names, layout and constants live in `driver/windows/Control.h` and are mirrored in `crates/libretab-display/src/windows_frames.rs` with static assertions on both sides.
+
+The driver publishes only when the OS actually changed the picture: a repeated `PresentationFrameNumber` with no dirty or move regions is skipped, and hardware-protected surfaces are dropped (the monitor shows them through the OS, the tablet gets nothing, as with evdi on Linux). `EvtAdapterCommitModes` records the committed refresh rate so the header carries the real mode. A refresh-only change updates the header in place; a size change closes the ring and creates a new generation, and the consumer detects that through the `GET_FRAME_INFO` IOCTL and reattaches.
+
+The consumer proves it is alive by incrementing `consumer_heartbeat`; the driver only copies while that value changed within the last two seconds, and publishes the first frame unconditionally so a consumer can attach to an idle desktop. Both objects use the SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)`: SYSTEM and Administrators only, the same boundary as the control interface, so whoever may control the monitor may also read its pixels. The host reads geometry through a new `GET_FRAME_INFO` IOCTL (`0x00226004`, input ABI version, output a 40-byte `LibreTabFrameInfo`) instead of parsing the section.
+
+Consequences: Frame delivery is a local, versioned ABI between two processes on one machine; the tablet wire protocol is unchanged. The cost is one staging-texture readback and one `memcpy` into the section per presented frame: at 2000x1200 the section is 28,807,168 bytes (three 9,601,024-byte slots) and the animated VM desktop delivered 24-31 fps with zero seqlock retries, bounded by the harness's present rate rather than the copy. CPU cost and latency at a full-screen 60 fps desktop on target hardware are still unmeasured (R-017). Because the section is administrator-only, an unprivileged daemon cannot read frames itself: if R-016 keeps the dashboard/daemon unprivileged, the privileged host must forward frames over a second channel, but that decision does not change this ABI. Idle desktops produce no frames; the host repeats the last frame at the stream rate, matching the Linux idle behavior (ADR-0028).
+
+---
+
 ## Template
 
 ```

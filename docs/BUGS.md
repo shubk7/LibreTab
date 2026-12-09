@@ -71,8 +71,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-050 | fixed | driver | Windows 11 | The first monitor-recreation worker departed the monitor and returned without creating its replacement, so a live mode update removed the display entirely | this commit |
 | B-051 | fixed | testing (VM) | Windows 11 | A failing `check-display.ps1` still exited the scheduled task with 0, so the VM harness accepted a bad display | this commit |
 | B-052 | fixed | testing (VM) | Windows 11 | The display-check polling compared CRLF over SSH against `267009`/`0`, so a successful probe was reported as "still running" | this commit |
+| B-053 | fixed | testing (VM) | Windows 11 | The frame harness captured one frame because the animation script threw before showing its window, leaving the virtual display static | this commit |
 
 ## Entries
+
+### B-053: The frame harness captured one frame because the animation window never appeared
+- Status: fixed
+- Area: testing (VM harness)
+- Platform: Windows 11 guest
+- Found: 2026-12-09, the first `frames` runs after the shared-ring transport landed.
+- Symptom: `swdevice --capture` reported 1-2 frames over 5-10 s while the driver's `drop_count` climbed and `publish_count` barely moved, even though the display was extended at 2000x1200@60.
+- Evidence: a screenshot of the 2000x1200 region was empty, and running `animate-desktop.ps1` directly with its output captured produced `Method invocation failed because [System.Object[]] does not contain a method named 'op_Addition'`. No animation window existed on either display.
+- Root cause: the script's window placement combined the `Screen` collection with integers, so PowerShell tried to add an array and the script threw before `Application::Run`. With no window, the desktop never changed: IddCx re-presents the same `PresentationFrameNumber` with no dirty regions, and the driver correctly skips those (ADR-0033), so only the first frame was ever published.
+- Fix: rewrote `animate-desktop.ps1` with explicit `[int]` casts, a `TopMost` form placed on the 2000x1200 screen, a 16 ms timer that moves a panel, and `Application::Run`. The `frames` stage now also fails unless it sees at least 20 frames and two distinct sampled frames, so a silent animation is a failure instead of a pass with one frame.
+- Regression test: `just vm-driver win11 frames` captures 120+ frames at the expected size with changing content, then repeats after a live switch to 1920x1080@60.
 
 ### B-052: The VM display check reported a successful probe as still running
 - Status: fixed

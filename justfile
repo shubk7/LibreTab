@@ -154,7 +154,7 @@ vm-dev vm *cmd:
 vm-toolchain vm:
     @bash scripts/vm/toolchain.sh {{ vm }}
 
-# Build/install/check the Windows display driver in the dev VM
+# Build, install and test the Windows display driver in the dev VM
 vm-driver vm stage="build":
     @bash scripts/vm/driver.sh {{ vm }} {{ stage }}
 
