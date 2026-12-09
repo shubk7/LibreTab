@@ -5,8 +5,8 @@
 //! second while the window is open. All rows are rebuilt from those replies;
 //! nothing is cached across a daemon restart.
 //!
-//! The tray lives in [`tray`]: StatusNotifierItem on Linux, and no tray on
-//! Windows yet, where the dashboard is a normal window.
+//! The tray lives in [`tray`]: StatusNotifierItem on Linux and a
+//! notification-area icon on Windows.
 
 mod model;
 mod tray;
@@ -53,10 +53,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--tray` starts hidden so the dashboard can be autostarted with the
     // session. Without a tray icon there would be no way to open it, so fall
     // back to showing the window.
-    #[cfg(not(unix))]
-    if args.tray {
-        eprintln!("libretab-gui: --tray is not implemented on Windows yet; showing the window");
-    }
     let start_hidden = args.tray && tray.is_some();
     if start_hidden {
         // Closing the dashboard then hides it; only Quit in the tray exits.
@@ -144,11 +140,7 @@ fn print_usage() {
     } else {
         "$XDG_RUNTIME_DIR/libretab/daemon.sock"
     };
-    let tray = if cfg!(windows) {
-        "start hidden in the system tray (not available on Windows yet)"
-    } else {
-        "start hidden in the system tray (open it from there)"
-    };
+    let tray = "start hidden in the system tray (open it from there)";
     println!(
         "libretab-gui - LibreTab dashboard\n\n\
          Usage: libretab-gui [--socket <PATH>] [--tray]\n\n\
@@ -210,9 +202,6 @@ fn wire_callbacks(ui: &AppWindow, tx: &Sender<Command>) {
 pub(crate) enum Command {
     Refresh,
     /// Show (or raise) the dashboard window; sent by the tray.
-    ///
-    /// Windows has no tray yet, so nothing sends it there.
-    #[cfg_attr(not(unix), allow(dead_code))]
     Show,
     Pair(String),
     Connect(String),

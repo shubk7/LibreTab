@@ -1,9 +1,9 @@
-//! Tray stand-in for platforms without a tray icon yet.
+//! Tray stand-in for platforms without a tray implementation.
 //!
 //! The dashboard's worker updates a [`Status`] every second and repaints the
-//! menu through [`Handle::refresh`]. Windows has no tray implementation yet, so
-//! [`spawn`] returns `None` and the dashboard shows a normal window. The
-//! `--tray` flag is documented as unsupported there.
+//! menu through [`Handle::refresh`]. On a build that is neither Unix nor
+//! Windows, [`spawn`] returns `None` and the dashboard shows a normal window.
+//! `--tray` then falls back to a visible window.
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};

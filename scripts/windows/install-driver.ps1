@@ -10,12 +10,16 @@
 # removes any previous test device and every staged LibreTab package first, so
 # a rebuilt DLL can be installed without a reboot.
 #
-# Usage: install-driver.ps1 -Package <package dir> [-ReplaceExisting]
+# -SignOnly signs and exports the certificate but does not touch the driver
+# store; the release bundle uses it to sign the package file it ships.
+#
+# Usage: install-driver.ps1 -Package <package dir> [-ReplaceExisting] [-SignOnly]
 
 param(
     [Parameter(Mandatory = $true)]
     [string]$Package,
-    [switch]$ReplaceExisting
+    [switch]$ReplaceExisting,
+    [switch]$SignOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +37,7 @@ foreach ($f in @($dll, $inf, $signtool, $inf2cat)) {
     if (-not (Test-Path $f)) { throw "missing $f" }
 }
 
-if ($ReplaceExisting) {
+if ($ReplaceExisting -and -not $SignOnly) {
     # Replacing a bound UMDF driver needs a reboot because the loaded DLL
     # cannot be overwritten. Removing the test device first unloads it, and
     # deleting the staged copies keeps repeated dev installs from piling up
@@ -103,6 +107,12 @@ $cat = Get-ChildItem $Package -Filter *.cat | Select-Object -First 1
 if (-not $cat) { throw 'Inf2Cat produced no catalog' }
 & $signtool sign /fd SHA256 /sha1 $thumbprint /s My /sm $cat.FullName
 if ($LASTEXITCODE -ne 0) { throw "signtool failed on the catalog (exit $LASTEXITCODE)" }
+
+if ($SignOnly) {
+    Write-Host "signed package: $Package"
+    Write-Host "certificate: $cer"
+    exit 0
+}
 
 Write-Host '==> staging the driver package'
 & pnputil.exe /add-driver $inf

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and check the Windows IddCx driver in the persistent dev VM.
 #
-# Usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui]
+# Usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui|dist]
 #
 # build   copies driver/windows and the Rust workspace into the guest, then
 #         compiles the driver and the SoftwareDevice host with the toolchain
@@ -19,6 +19,7 @@
 #         named-pipe IPC from a second session (status, duplicate bind, shutdown)
 # gui     builds the Slint dashboard, starts it in the console session against
 #         libretabd and fails unless it creates its window and stays alive
+# dist    builds the Windows release bundle and checks its contents
 #
 # The dev overlay keeps the toolchain between runs; the base image is never
 # modified.
@@ -30,11 +31,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 vm=${1:-}
 stage=${2:-build}
-[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui]"
+[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui|dist]"
 # acl, frames and helper only need the installed device and the built host.
 case "$stage" in
-    build | install | check | acl | frames | helper | ipc | gui) ;;
-    *) vm_die "unknown stage '$stage' (expected build, install, check, acl, frames, helper, ipc or gui)" ;;
+    build | install | check | acl | frames | helper | ipc | gui | dist) ;;
+    *) vm_die "unknown stage '$stage' (expected build, install, check, acl, frames, helper, ipc, gui or dist)" ;;
 esac
 
 load_env
@@ -60,6 +61,11 @@ ssh_guest 'Remove-Item C:\libretab-host\crates -Recurse -Force -ErrorAction Sile
 scp -q -r "${SSH_OPTS[@]}" "$repo_root/crates" "$VM_USER@$VM_IP:C:/libretab-host/"
 scp -q "${SSH_OPTS[@]}" "$repo_root/Cargo.toml" "$repo_root/Cargo.lock" \
     "$repo_root/rust-toolchain.toml" "$VM_USER@$VM_IP:C:/libretab-host/"
+# The Windows bundle script reads packaging/windows and LICENSE.
+ssh_guest 'New-Item -ItemType Directory -Force C:\libretab-host\scripts | Out-Null'
+scp -q -r "${SSH_OPTS[@]}" "$repo_root/packaging" "$VM_USER@$VM_IP:C:/libretab-host/"
+scp -q -r "${SSH_OPTS[@]}" "$repo_root/scripts/windows" "$VM_USER@$VM_IP:C:/libretab-host/scripts/"
+scp -q "${SSH_OPTS[@]}" "$repo_root/LICENSE" "$VM_USER@$VM_IP:C:/libretab-host/"
 
 for script in build-driver install-driver start-device-host check-display animate-desktop; do
     scp -q "${SSH_OPTS[@]}" "$repo_root/scripts/windows/$script.ps1" \
@@ -517,22 +523,45 @@ if [ "$stage" = gui ]; then
     cat >"$gui_wrapper" <<'POWERSHELL'
 $exe = 'C:\libretab-host\target\release\libretab-gui.exe'
 $out = Join-Path $env:TEMP 'libretab-gui-check.out'
-$log = Join-Path $env:TEMP 'libretab-gui.log'
-Remove-Item $out, $log -ErrorAction SilentlyContinue
-$proc = Start-Process -FilePath $exe -RedirectStandardError $log -PassThru
-$title = ''
-for ($i = 0; $i -lt 30; $i++) {
-    Start-Sleep -Milliseconds 500
-    $proc.Refresh()
-    if ($proc.HasExited) { break }
-    $title = $proc.MainWindowTitle
-    if ($title) { break }
+Remove-Item $out -ErrorAction SilentlyContinue
+
+# Start the dashboard, wait until it has a window (window mode) or has run
+# long enough for the tray to be created (tray mode), then stop it.
+function Probe([string]$mode, [string[]]$arguments, [int]$ticks, [bool]$wantTitle) {
+    $log = Join-Path $env:TEMP "libretab-gui-$mode.log"
+    Remove-Item $log -ErrorAction SilentlyContinue
+    $params = @{
+        FilePath = $exe
+        RedirectStandardError = $log
+        PassThru = $true
+    }
+    if ($arguments.Count -gt 0) { $params.ArgumentList = $arguments }
+    $proc = Start-Process @params
+    $title = ''
+    for ($i = 0; $i -lt $ticks; $i++) {
+        Start-Sleep -Milliseconds 500
+        $proc.Refresh()
+        if ($proc.HasExited) { break }
+        $title = $proc.MainWindowTitle
+        if ($wantTitle -and $title) { break }
+    }
+    $exited = $proc.HasExited
+    if (-not $exited) { Stop-Process -Id $proc.Id -Force }
+    $err = ''
+    if (Test-Path $log) { $err = Get-Content $log -Raw }
+    $trayUnavailable = [bool]($err -match 'system tray unavailable')
+    return "mode=$mode pid=$($proc.Id) title=$title exited=$exited trayUnavailable=$trayUnavailable"
 }
-$exited = $proc.HasExited
-"pid=$($proc.Id) title=$title exited=$exited fail=$($title -notlike 'LibreTab*' -or $exited)" |
-    Set-Content $out
-if (-not $exited) { Stop-Process -Id $proc.Id -Force }
-if ($title -like 'LibreTab*' -and -not $exited) { exit 0 } else { exit 1 }
+
+$window = Probe 'window' @() 30 $true
+$tray = Probe 'tray' @('--tray') 10 $false
+$window, $tray | Set-Content $out
+if ($window -like '*title=LibreTab*exited=False*' -and
+    $tray -like '*exited=False*trayUnavailable=False*') {
+    exit 0
+} else {
+    exit 1
+}
 POWERSHELL
     scp -q "${SSH_OPTS[@]}" "$gui_wrapper" "$VM_USER@$VM_IP:C:/libretab-gui-run.ps1"
 
@@ -542,12 +571,16 @@ POWERSHELL
     gui_output=$(ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-gui-check.out") -ErrorAction SilentlyContinue' 2>&1 || true)
     printf '%s\n' "$gui_output"
     if [ "$result" != "0" ]; then
-        ssh_guest 'Get-ScheduledTask -TaskName "LibreTabGui" | Format-List State; Get-ScheduledTaskInfo -TaskName "LibreTabGui" | Format-List LastTaskResult; Get-Content (Join-Path $env:TEMP "libretab-gui.log") -ErrorAction SilentlyContinue' || true
+        ssh_guest 'Get-ScheduledTask -TaskName "LibreTabGui" | Format-List State; Get-ScheduledTaskInfo -TaskName "LibreTabGui" | Format-List LastTaskResult; Get-Content (Join-Path $env:TEMP "libretab-gui-window.log") -ErrorAction SilentlyContinue; Get-Content (Join-Path $env:TEMP "libretab-gui-tray.log") -ErrorAction SilentlyContinue' || true
         vm_die "the dashboard did not show its window (task exit $result)"
     fi
     case "$gui_output" in
-        *"title=LibreTab"*"exited=False"*) ;;
+        *"mode=window"*"title=LibreTab"*"exited=False"*) ;;
         *) vm_die "the dashboard window title was not reported as LibreTab" ;;
+    esac
+    case "$gui_output" in
+        *"mode=tray"*"exited=False"*"trayUnavailable=False"*) ;;
+        *) vm_die "the dashboard did not create a tray icon" ;;
     esac
 
     vm_log "shutting libretabd down through the pipe"
@@ -557,7 +590,24 @@ POWERSHELL
         ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-daemon.log") -ErrorAction SilentlyContinue' || true
         vm_die "libretabd did not exit cleanly after shutdown (task exit $result)"
     fi
-    vm_log "the dashboard built, connected and rendered its window over the Windows IPC"
+    vm_log "the dashboard built, connected, rendered its window and created its tray icon over the Windows IPC"
+    exit 0
+fi
+
+if [ "$stage" = dist ]; then
+    # Package the Windows release bundle. The driver was built above; dist.ps1
+    # signs it, stages the binaries and scripts, and verifies the archive.
+    # -NoFfmpeg keeps the packaging check runnable in the VM, which has no
+    # FFmpeg development headers; a shipping bundle leaves the default on.
+    vm_log "building the Windows release bundle"
+    ssh_guest 'Remove-Item C:\libretab-dist -Recurse -Force -ErrorAction SilentlyContinue'
+    ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-host\scripts\windows\dist.ps1 -SkipDriverBuild -NoFfmpeg -DriverProject C:\libretab-driver\LibreTabIdd.vcxproj -OutDir C:\libretab-dist'
+    bundle=$(ssh_guest 'Get-ChildItem C:\libretab-dist -Filter *.zip | Select-Object -First 1 -ExpandProperty FullName' | tr -d '\r\n')
+    if [ -z "$bundle" ]; then
+        vm_die "dist.ps1 did not produce a .zip in C:\\libretab-dist"
+    fi
+    ssh_guest 'Get-ChildItem C:\libretab-dist -Filter *.zip | Select-Object Name,Length | Format-Table -AutoSize'
+    vm_log "the Windows bundle was built and its contents verified"
     exit 0
 fi
 

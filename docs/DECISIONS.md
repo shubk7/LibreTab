@@ -54,7 +54,7 @@ Consequences: IPC API must be versioned. Headless operation makes CI and VM test
 Status: Accepted
 Context: Candidates: Slint, Tauri, egui, iced, Qt, and Rune (anomalyco, a pre-release GPU-rendered Rust UI framework). Consistency across OSes and long-term stability favored Slint (self-rendered, GPLv3 option). Rune was judged too early; Tauri's differing webviews hurt consistency.
 Decision: Slint. The GUI is a thin IPC client, so replacing it later is cheap. Re-evaluate Rune when it stabilizes.
-Consequences: Tray is handled outside Slint with separate crates; stock GNOME lacks tray support. Windows builds default to Slint's software renderer because VMs and RDP sessions often have no OpenGL 2.0 driver; `SLINT_BACKEND=winit-femtovg` selects the GPU renderer instead.
+Consequences: Tray is handled outside Slint with separate crates (`ksni` on Linux, `tray-icon` on Windows, both driven from the UI thread); stock GNOME lacks tray support. Windows builds default to Slint's software renderer because VMs and RDP sessions often have no OpenGL 2.0 driver; `SLINT_BACKEND=winit-femtovg` selects the GPU renderer instead.
 
 ## ADR-0010: Android: minSdk 30, Compose UI, SurfaceView + MediaCodec
 Status: Accepted

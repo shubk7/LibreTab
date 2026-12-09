@@ -65,11 +65,10 @@ Per-OS implementation notes. Items marked **(verify)** need a spike before being
 - Both are later-stage work; features 1 and 2 come first.
 
 ### Tray and UI
-- Same Slint dashboard, built and launched by `just vm-driver win11 gui` in the VM. It connects to `libretabd` over the named pipe and is a normal window until a Windows tray exists (the Linux StatusNotifierItem tray is `ksni`, which is Unix-only). Windows defaults to Slint's software renderer because VMs and RDP sessions often lack an OpenGL 2.0 driver; `SLINT_BACKEND=winit-femtovg` selects the GPU renderer.
-- A tray needs the Windows notification area API (`tray-icon` or similar) and must share the Slint/winit event loop. `--tray` currently falls back to showing the window with a warning.
+- Same Slint dashboard, built and launched by `just vm-driver win11 gui` in the VM. It connects to `libretabd` over the named pipe and adds a notification-area icon (`tray-icon`) driven from the same UI thread: `--tray` starts hidden and closing the window hides it. Windows defaults to Slint's software renderer because VMs and RDP sessions often lack an OpenGL 2.0 driver; `SLINT_BACKEND=winit-femtovg` selects the GPU renderer.
 
 ### Packaging and shipping
-- **Now: a `.zip` bundle** produced by `just dist` (PowerShell script under `scripts/windows/`) and attached to GitHub releases. Contents: `libretabd.exe`, `libretab.exe`, `libretab-gui.exe`, `libretab-display-host.exe`, the driver package files, `install-driver.ps1` / `uninstall-driver.ps1` (they require test-signing mode for now and explain that clearly), a registration script for the helper's per-user logon task, and a short README.
+- **Now: a `.zip` bundle** produced by `just dist-windows` (Windows only; `scripts/windows/dist.ps1` uses the WDK toolchain) and attached to GitHub releases. Contents: `bin/libretabd.exe`, `bin/libretab.exe`, `bin/libretab-gui.exe`, `bin/libretab-display-host.exe`, the test-signed driver package (`LibreTabIdd.dll`/`.inf`/`.cat` plus the test certificate), `install.ps1` / `uninstall.ps1`, and a short README. `install.ps1` copies the binaries to `C:\Program Files\LibreTab`, registers the helper as a per-user logon task with the highest privileges, and (with `-TrustTestCertificate`) trusts the development certificate and stages the driver. It refuses the driver unless test signing is enabled and the switch is given, and needs an elevated prompt; the scripts say so plainly.
 - **Later:** a proper installer (MSI/WiX or Inno Setup; decide in an ADR), ideally with a signed driver (see Signing).
 
 ## Android (tablet client)

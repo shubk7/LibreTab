@@ -57,7 +57,8 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just fuzz-smoke` | Short fuzz run of every target; part of `just ci` |
 | `just ci` | Everything CI runs. Run before every push |
 | `just bench` | Real-hardware benchmarks (stub for now) |
-| `just dist` | Build the Linux release bundle into `dist/` (Windows `.zip` still to come) |
+| `just dist` | Build the Linux release bundle into `dist/` |
+| `just dist-windows` | Build the Windows `.zip` bundle into `dist/` (run on Windows with the WDK toolchain) |
 | `just vm-setup <vm>` / `vm-list` / `vm-test <vm> <suite>` / `vm-reset <vm>` / `vm-shell <vm> <cmd>` / `vm-dev <vm> [cmd]` / `vm-toolchain <vm>` / `vm-driver <vm> [stage]` / `vm-freeze <vm>` | VM harness (see `docs/TESTING.md`; only `win11` is set up so far). `vm-dev` is a persistent guest for driver work; `vm-driver` builds, installs and tests the IddCx driver, including the unprivileged `helper` path; `vm-freeze` recovers a kept setup VM |
 
 Keep this table in sync with the `justfile`. Scripts live under `scripts/`.
@@ -256,7 +257,7 @@ Whoever hits a missing or wrong step adds or fixes the recipe/script in the same
 
 - Linux: `.tar.gz` bundle, built by `just dist` (`scripts/dist.sh`) and attached to every CI run. It contains the daemon, the CLI, the dashboard, a systemd user unit, a desktop entry with its icon, and `install.sh`/`uninstall.sh`; the udev rules join with the input milestone.
 - `v*` tags run `.github/workflows/release.yml`, which rebuilds the bundle, refuses a tag that disagrees with the workspace version, and attaches the archive to the GitHub release (`gh release create`, notes generated from commits). Test the job without publishing by running `gh workflow run release.yml` on `main`: it builds and uploads the workflow artifact and skips the release steps.
-- Windows: `.zip` bundle is still to come (M3).
+- Windows: `.zip` bundle from `just dist-windows` (`scripts/windows/dist.ps1`), built and checked in the Windows VM (`just vm-driver win11 dist`). It contains the daemon, CLI, dashboard, privileged helper, the test-signed driver package and certificate, `install.ps1`, `uninstall.ps1` and a README. It is not attached to releases yet.
 - Later: AUR, `.deb`, `.rpm`, and a Windows installer (see ROADMAP.md).
 - Creating a tag or release is a maintainer decision.
 - Release 1.0 happens when milestone M6 is complete.

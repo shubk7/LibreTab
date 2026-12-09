@@ -142,42 +142,10 @@ fn escape_label(text: &str) -> String {
 
 /// 22x22 monitor glyph in ARGB32 (network byte order).
 fn icon() -> ksni::Icon {
-    const SIZE: i32 = 22;
-    let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let mut pixel = |x: i32, y: i32, color: [u8; 4]| {
-        if (0..SIZE).contains(&x) && (0..SIZE).contains(&y) {
-            let offset = ((y * SIZE + x) * 4) as usize;
-            data[offset..offset + 4].copy_from_slice(&color);
-        }
-    };
-
-    // Frame, screen and stand: opaque where drawn, transparent elsewhere.
-    let frame = [255, 220, 225, 232];
-    let screen = [255, 59, 130, 246];
-    let stand = [255, 120, 128, 140];
-    for y in 3..=14 {
-        for x in 2..=16 {
-            pixel(x, y, frame);
-        }
-    }
-    for y in 5..=12 {
-        for x in 4..=14 {
-            pixel(x, y, screen);
-        }
-    }
-    for y in 15..=16 {
-        for x in 8..=10 {
-            pixel(x, y, stand);
-        }
-    }
-    for x in 5..=13 {
-        pixel(x, 17, stand);
-    }
-
     ksni::Icon {
-        width: SIZE,
-        height: SIZE,
-        data,
+        width: 22,
+        height: 22,
+        data: super::icon_argb(),
     }
 }
 
@@ -247,17 +215,5 @@ mod tests {
             })
             .expect("disconnect item");
         assert!(!idle_disconnect.enabled);
-    }
-
-    #[test]
-    fn icon_is_argb_pixels() {
-        let icon = icon();
-        assert_eq!(icon.width, 22);
-        assert_eq!(icon.height, 22);
-        assert_eq!(icon.data.len(), 22 * 22 * 4);
-        // Top-left corner is transparent, the screen is opaque blue.
-        assert_eq!(&icon.data[0..4], &[0, 0, 0, 0]);
-        let screen = ((6 * 22 + 6) * 4) as usize;
-        assert_eq!(&icon.data[screen..screen + 4], &[255, 59, 130, 246]);
     }
 }

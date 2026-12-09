@@ -1,0 +1,159 @@
+# Build the Windows release bundle into dist/ (layout: docs/PLATFORMS.md).
+#
+# Runs on Windows with the WDK toolchain installed (`just vm-toolchain win11`).
+# The driver is test-signed here; install.ps1 trusts the exported certificate
+# on the target machine. Only the pieces that exist today are included: the
+# daemon, CLI, dashboard, privileged display helper, the driver package,
+# install/uninstall scripts and a README.
+#
+# Usage: dist.ps1 [-OutDir DIR] [-DriverProject PATH] [-SkipDriverBuild] [-NoFfmpeg]
+
+param(
+    [string]$OutDir,
+    [string]$DriverProject,
+    [switch]$SkipDriverBuild,
+    [switch]$NoFfmpeg
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if (-not $OutDir) { $OutDir = Join-Path $repo 'dist' }
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
+if (-not $DriverProject) {
+    $DriverProject = Join-Path $repo 'driver\windows\LibreTabIdd.vcxproj'
+}
+
+function Write-Step([string]$message) {
+    Write-Host "==> $message"
+}
+
+# Workspace version, the same field scripts/dist.sh reads on Linux.
+$cargoToml = Get-Content (Join-Path $repo 'Cargo.toml') -Raw
+if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+    throw 'could not read the workspace version from Cargo.toml'
+}
+$version = $Matches[1]
+
+$triple = (& rustc -vV) | Where-Object { $_ -like 'host:*' } |
+    ForEach-Object { $_.Substring(5).Trim() }
+if ($triple -notlike 'x86_64-pc-windows-*') {
+    throw "the Windows bundle must be built on Windows, got host $triple"
+}
+
+$name = "libretab-$version-$triple"
+$stage = Join-Path $OutDir $name
+$archive = Join-Path $OutDir "$name.zip"
+
+Write-Step "building release binaries for $triple"
+Set-Location $repo
+$cargoArgs = @(
+    'build', '--locked', '--release',
+    '-p', 'libretab-daemon',
+    '-p', 'libretab-cli',
+    '-p', 'libretab-gui',
+    '-p', 'libretab-display-host'
+)
+if ($NoFfmpeg) {
+    # Packaging-only builds (the VM harness) have no FFmpeg development
+    # headers. A shipping bundle must include the encoder backend.
+    $cargoArgs += '--no-default-features'
+}
+& cargo @cargoArgs
+if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+
+$driverPackage = Join-Path (Split-Path -Parent $DriverProject) 'x64\Release\LibreTabIdd'
+if (-not $SkipDriverBuild) {
+    Write-Step 'building the IddCx driver'
+    & (Join-Path $PSScriptRoot 'build-driver.ps1') -Project $DriverProject
+    if ($LASTEXITCODE -ne 0) { throw 'driver build failed' }
+}
+
+Write-Step 'test-signing the driver package'
+# -SignOnly also regenerates the catalog, which signing the DLL invalidates.
+& (Join-Path $PSScriptRoot 'install-driver.ps1') -Package $driverPackage -SignOnly
+if ($LASTEXITCODE -ne 0) { throw 'driver signing failed' }
+$cert = Join-Path $env:TEMP 'libretab-test.cer'
+if (-not (Test-Path $cert)) { throw "the signing step did not export $cert" }
+
+Write-Step "staging $stage"
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+foreach ($dir in @('bin', 'driver')) {
+    New-Item -ItemType Directory -Force (Join-Path $stage $dir) | Out-Null
+}
+
+foreach ($exe in @('libretabd.exe', 'libretab.exe', 'libretab-gui.exe', 'libretab-display-host.exe')) {
+    $source = Join-Path $repo "target\release\$exe"
+    if (-not (Test-Path $source)) { throw "missing build output $source" }
+    Copy-Item $source (Join-Path $stage "bin\$exe")
+}
+
+foreach ($file in @('LibreTabIdd.dll', 'LibreTabIdd.inf', 'LibreTabIdd.cat')) {
+    $source = Join-Path $driverPackage $file
+    if (-not (Test-Path $source)) { throw "missing driver file $source" }
+    Copy-Item $source (Join-Path $stage "driver\$file")
+}
+Copy-Item $cert (Join-Path $stage 'driver\LibreTabIdd.cer')
+
+foreach ($file in @('install.ps1', 'uninstall.ps1', 'README.md')) {
+    Copy-Item (Join-Path $repo "packaging\windows\$file") (Join-Path $stage $file)
+}
+Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $stage 'LICENSE')
+
+Write-Step "writing $archive"
+Remove-Item $archive -Force -ErrorAction SilentlyContinue
+# Windows' bsdtar writes a conforming archive (forward slashes); Windows
+# PowerShell's Compress-Archive uses backslashes, which other unzip tools
+# misread. Fall back only where tar is unavailable (pre-1803 Windows).
+if (Get-Command tar.exe -ErrorAction SilentlyContinue) {
+    & tar.exe -a -c -f $archive -C $OutDir $name
+    if ($LASTEXITCODE -ne 0) { throw "tar failed to write $archive (exit $LASTEXITCODE)" }
+} else {
+    Compress-Archive -Path $stage -DestinationPath $archive -CompressionLevel Optimal -Force
+}
+if (-not (Test-Path $archive)) { throw "no archive was written at $archive" }
+
+# Cheap self-check: a bundle that misses a binary or a script would still
+# extract, so fail here instead of on the user's machine.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    $entries = @($zip.Entries | ForEach-Object { $_.FullName } | Where-Object { $_ -notmatch '/$' } |
+        ForEach-Object { $_ -replace '\\', '/' -replace '^[^/]+/', '' })
+    $expected = @(
+        'bin/libretabd.exe',
+        'bin/libretab.exe',
+        'bin/libretab-gui.exe',
+        'bin/libretab-display-host.exe',
+        'driver/LibreTabIdd.dll',
+        'driver/LibreTabIdd.inf',
+        'driver/LibreTabIdd.cat',
+        'driver/LibreTabIdd.cer',
+        'install.ps1',
+        'uninstall.ps1',
+        'README.md',
+        'LICENSE'
+    )
+    foreach ($path in $expected) {
+        if ($entries -notcontains $path) {
+            throw "$path is missing from $archive (entries: $($entries -join ', '))"
+        }
+    }
+} finally {
+    $zip.Dispose()
+}
+
+# The scripts are the only thing a user runs; make sure they parse.
+foreach ($script in @('install.ps1', 'uninstall.ps1')) {
+    $tokens = $null
+    $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile(
+        (Join-Path $stage $script), [ref]$tokens, [ref]$errors) | Out-Null
+    if ($errors.Count -ne 0) {
+        throw "$script has PowerShell syntax errors: $($errors[0].Message)"
+    }
+}
+
+Write-Host "dist: wrote $archive"

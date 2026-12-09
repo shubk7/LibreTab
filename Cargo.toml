@@ -59,6 +59,9 @@ slint-build = "1.19"
 # StatusNotifierItem tray. The blocking API with async-io matches the zbus
 # runtime already pulled in by Slint's accessibility support (no tokio runtime).
 ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
+# Windows notification-area tray. Default features pull GTK/libappindicator for
+# the Linux backend, which LibreTab does not use (Linux keeps ksni).
+tray-icon = { version = "0.28", default-features = false }
 
 # Testing.
 hex = "0.4"

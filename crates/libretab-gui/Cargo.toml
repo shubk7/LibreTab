@@ -17,8 +17,12 @@ libretab-core.workspace = true
 slint.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# StatusNotifierItem tray (Linux desktop only; Windows has no tray yet).
+# StatusNotifierItem tray (Linux desktop only).
 ksni.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Notification-area tray on Windows.
+tray-icon.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

@@ -122,9 +122,13 @@ bench:
 
 # --- packaging (see docs/PLATFORMS.md, "Packaging") ----------------------------------
 
-# Build the Linux release bundle into dist/ (Windows .zip still to come)
+# Build the Linux release bundle into dist/ (Windows: `just dist-windows` on Windows)
 dist:
     @bash scripts/dist.sh
+
+# Build the Windows release bundle into dist/ (run on Windows with the WDK toolchain)
+dist-windows:
+    @powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/dist.ps1
 
 # --- VM harness (see docs/TESTING.md, tier 2 and the VM setup runbook) -----------------
 # Contract: clean state every run, ONE JSON object on stdout, logs in $LIBRETAB_VM_DIR.

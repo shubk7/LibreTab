@@ -36,10 +36,10 @@ pixel handling stays in Rust.
 
 Not implemented yet:
 
-- The helper's per-user logon-task registration in a user-facing installer, and
-  wiring `WindowsDisplayBackend` into the daemon's backend selection. Until
-  then the VM harness starts the helper and runs the `display_client` example;
-  the helper and backend themselves are implemented.
+- A signed driver and a production installer. The `.zip` bundle's `install.ps1`
+  trusts the test certificate and registers the helper as a per-user logon task,
+  but the driver is still test-signed and the archive is not attached to
+  releases yet.
 
 ## Privileged host
 
@@ -88,7 +88,8 @@ just vm-driver win11 acl      # a limited token must be denied control access
 just vm-driver win11 frames   # animate the desktop, assert frames and a live mode switch
 just vm-driver win11 helper   # unprivileged client through the elevated helper, incl. re-attach
 just vm-driver win11 ipc      # libretabd named-pipe status, duplicate bind and shutdown
-just vm-driver win11 gui      # build and launch the Slint dashboard against the daemon
+just vm-driver win11 gui      # build and launch the dashboard (window and tray) against the daemon
+just vm-driver win11 dist     # build the Windows .zip bundle and verify its contents
 ```
 
 To exercise a live mode change, pass the same list to the control client and
@@ -140,7 +141,13 @@ re-attach is exercised. The helper's log is `C:\libretab-helper.log`.
 task and talks to it over `\\.\pipe\LibreTabDaemon` from the SSH session. It
 asserts `status`, rejects a second daemon and shuts the first one down. `gui`
 builds `libretab-gui`, starts it in the console session against the fake
-daemon and fails unless the process stays alive with a `LibreTab` window.
+daemon and fails unless the process stays alive with a `LibreTab` window; it
+then starts the dashboard with `--tray` and fails unless the notification-area
+icon is created and the hidden window stays alive. `dist`
+runs `scripts/windows/dist.ps1` (with `-NoFfmpeg`, because the VM has no FFmpeg
+development headers), which test-signs the driver, stages the binaries and
+scripts, writes `C:\libretab-dist\libretab-<version>-x86_64-pc-windows-msvc.zip`
+and verifies the archive contents and the install/uninstall script syntax.
 
 `SwDeviceCreate` requires administrator access, and the display probe needs
 the interactive console session; SSH lands in session 0, which has no displays.
