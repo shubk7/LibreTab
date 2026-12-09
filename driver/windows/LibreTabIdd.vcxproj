@@ -15,6 +15,7 @@
     <ClCompile Include="SwapChainProcessor.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Control.h" />
     <ClInclude Include="Driver.h" />
     <ClInclude Include="Modes.h" />
     <ClInclude Include="SwapChainProcessor.h" />

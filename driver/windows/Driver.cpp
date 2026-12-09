@@ -5,11 +5,10 @@
 // EvtIddCxMonitorGetDefaultDescriptionModes for the mode list, so the mode
 // data lives here instead of in a synthesized descriptor.
 //
-// Scope of this file: WDF/IddCx plumbing and the mode list. Frame delivery is
-// handled by SwapChainProcessor, which consumes the swap chain and (for now)
-// drops the pixels; forwarding them to the daemon over the control channel is
-// a later step. The daemon-side control channel will also push the tablet's
-// real mode list to replace the compiled-in one.
+// Scope of this file: WDF/IddCx plumbing, the dynamic mode list and the local
+// control interface. Frame delivery is handled by SwapChainProcessor, which
+// consumes the swap chain and (for now) drops the pixels; forwarding them to
+// the daemon is a later step.
 //
 // The driver is user-mode (UMDF 2). Nothing here needs kernel privileges,
 // which is why test-signed packages are enough during development.
@@ -26,44 +25,123 @@ static constexpr GUID kMonitorContainerId = {
     0x6f1f4b1e, 0x9a2c, 0x4a59, {0x8b, 0x3d, 0x2e, 0x61, 0x74, 0x0c, 0x55, 0x90}
 };
 
+namespace {
+
+// SRW locks are appropriate here: the mode list is read on every mode query,
+// while host updates and monitor arrival are infrequent. These wrappers make
+// every early return release the lock.
+class SharedLock {
+public:
+    explicit SharedLock(SRWLOCK* lock) : lock_(lock) { AcquireSRWLockShared(lock_); }
+    ~SharedLock() { ReleaseSRWLockShared(lock_); }
+
+    SharedLock(const SharedLock&) = delete;
+    SharedLock& operator=(const SharedLock&) = delete;
+
+private:
+    SRWLOCK* lock_;
+};
+
+class ExclusiveLock {
+public:
+    explicit ExclusiveLock(SRWLOCK* lock) : lock_(lock) { AcquireSRWLockExclusive(lock_); }
+    ~ExclusiveLock() { ReleaseSRWLockExclusive(lock_); }
+
+    ExclusiveLock(const ExclusiveLock&) = delete;
+    ExclusiveLock& operator=(const ExclusiveLock&) = delete;
+
+private:
+    SRWLOCK* lock_;
+};
+
+} // namespace
+
 // Copy the monitor-mode form of the list into the caller's buffer.
 //
 // IddCx first calls with a zero capacity to learn the count, then again with a
 // buffer of that size. A capacity larger than the list is allowed; only the
 // list is filled and its length is returned.
-static UINT CopyMonitorModes(UINT capacity, IDDCX_MONITOR_MODE* modes)
+static UINT CopyMonitorModes(
+    const ModeSpec* available,
+    UINT available_count,
+    UINT capacity,
+    IDDCX_MONITOR_MODE* modes)
 {
     if (capacity == 0 || modes == nullptr) {
-        return kModeCount;
+        return available_count;
     }
 
-    const UINT count = capacity < kModeCount ? capacity : kModeCount;
+    const UINT count = capacity < available_count ? capacity : available_count;
     for (UINT i = 0; i < count; ++i) {
         IDDCX_MONITOR_MODE& mode = modes[i];
         mode = {};
         mode.Size = sizeof(mode);
         mode.Origin = IDDCX_MONITOR_MODE_ORIGIN_DRIVER;
-        FillSignalInfo(mode.MonitorVideoSignalInfo, kModes[i], true);
+        FillSignalInfo(mode.MonitorVideoSignalInfo, available[i], true);
     }
     return count;
 }
 
-// Same as CopyMonitorModes, for the target-mode form used on the wire.
-static UINT CopyTargetModes(UINT capacity, IDDCX_TARGET_MODE* modes)
+// Same as CopyMonitorModes, for the target-mode form used by IddCx.
+static UINT CopyTargetModes(
+    const ModeSpec* available,
+    UINT available_count,
+    UINT capacity,
+    IDDCX_TARGET_MODE* modes)
 {
     if (capacity == 0 || modes == nullptr) {
-        return kModeCount;
+        return available_count;
     }
 
-    const UINT count = capacity < kModeCount ? capacity : kModeCount;
+    const UINT count = capacity < available_count ? capacity : available_count;
     for (UINT i = 0; i < count; ++i) {
         IDDCX_TARGET_MODE& mode = modes[i];
         mode = {};
         mode.Size = sizeof(mode);
         mode.RequiredBandwidth = 0;
-        FillSignalInfo(mode.TargetVideoSignalInfo.targetVideoSignalInfo, kModes[i], false);
+        FillSignalInfo(mode.TargetVideoSignalInfo.targetVideoSignalInfo, available[i], false);
     }
     return count;
+}
+
+static bool SameMode(const ModeSpec& left, const ModeSpec& right)
+{
+    return left.width == right.width && left.height == right.height &&
+           left.refresh_mhz == right.refresh_mhz;
+}
+
+static bool ContainsMode(const ModeSpec* list, UINT count, const ModeSpec& mode)
+{
+    for (UINT i = 0; i < count; ++i) {
+        if (SameMode(list[i], mode)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Append the modes that `list` does not already contain. Returns false if the
+// union no longer fits, in which case the caller starts the description over
+// from the new target list.
+static bool ExtendDescription(
+    LibreTabMode* list,
+    UINT* count,
+    const LibreTabMode* additions,
+    UINT addition_count,
+    bool* changed)
+{
+    *changed = false;
+    for (UINT i = 0; i < addition_count; ++i) {
+        if (ContainsMode(list, *count, additions[i])) {
+            continue;
+        }
+        if (*count >= LIBRETAB_IDD_MAX_MODES) {
+            return false;
+        }
+        list[(*count)++] = additions[i];
+        *changed = true;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -77,8 +155,13 @@ static NTSTATUS EvtParseMonitorDescription(
     const IDARG_IN_PARSEMONITORDESCRIPTION* in,
     IDARG_OUT_PARSEMONITORDESCRIPTION* out)
 {
-    out->MonitorModeBufferOutputCount =
-        CopyMonitorModes(in->MonitorModeBufferInputCount, in->pMonitorModes);
+    // This callback has no device/monitor handle, so it cannot reach the
+    // per-device list. The production monitor is edid-less and never calls it.
+    out->MonitorModeBufferOutputCount = CopyMonitorModes(
+        kDefaultModes,
+        kDefaultModeCount,
+        in->MonitorModeBufferInputCount,
+        in->pMonitorModes);
     out->PreferredMonitorModeIdx = 0;
     return STATUS_SUCCESS;
 }
@@ -88,9 +171,13 @@ static NTSTATUS EvtMonitorGetDefaultDescriptionModes(
     const IDARG_IN_GETDEFAULTDESCRIPTIONMODES* in,
     IDARG_OUT_GETDEFAULTDESCRIPTIONMODES* out)
 {
-    UNREFERENCED_PARAMETER(monitor);
-    out->DefaultMonitorModeBufferOutputCount =
-        CopyMonitorModes(in->DefaultMonitorModeBufferInputCount, in->pDefaultMonitorModes);
+    DeviceContext* context = MonitorGetContext(monitor)->device_context;
+    SharedLock lock(&context->lock);
+    out->DefaultMonitorModeBufferOutputCount = CopyMonitorModes(
+        context->description_modes,
+        context->description_count,
+        in->DefaultMonitorModeBufferInputCount,
+        in->pDefaultMonitorModes);
     out->PreferredMonitorModeIdx = 0;
     return STATUS_SUCCESS;
 }
@@ -100,9 +187,13 @@ static NTSTATUS EvtMonitorQueryTargetModes(
     const IDARG_IN_QUERYTARGETMODES* in,
     IDARG_OUT_QUERYTARGETMODES* out)
 {
-    UNREFERENCED_PARAMETER(monitor);
-    out->TargetModeBufferOutputCount =
-        CopyTargetModes(in->TargetModeBufferInputCount, in->pTargetModes);
+    DeviceContext* context = MonitorGetContext(monitor)->device_context;
+    SharedLock lock(&context->lock);
+    out->TargetModeBufferOutputCount = CopyTargetModes(
+        context->modes,
+        context->mode_count,
+        in->TargetModeBufferInputCount,
+        in->pTargetModes);
     return STATUS_SUCCESS;
 }
 
@@ -147,24 +238,29 @@ static NTSTATUS EvtMonitorUnassignSwapChain(IDDCX_MONITOR monitor)
 // Last-resort cleanup: the monitor can be torn down without an unassign call
 // (device removal, driver host shutdown), and a worker left running would then
 // use an invalid swap chain after the DLL is unloaded.
+//
+// IddCx destroys the monitor object as part of IddCxMonitorDeparture, so this
+// runs while that call is in flight. It must not be called with `lock` held.
 static VOID EvtMonitorCleanup(WDFOBJECT object)
 {
     MonitorContext* context = MonitorGetContext(object);
+    if (context->device_context != nullptr) {
+        DeviceContext* device = context->device_context;
+        ExclusiveLock lock(&device->lock);
+        if (device->monitor == reinterpret_cast<IDDCX_MONITOR>(object)) {
+            device->monitor = nullptr;
+        }
+    }
+
     delete context->swap_chain;
     context->swap_chain = nullptr;
 }
 
-// The OS calls this once when adapter initialization has finished (it is
-// asynchronous). Create the monitor here, after checking that the adapter is
-// actually usable.
-static NTSTATUS EvtAdapterInitFinished(
-    IDDCX_ADAPTER adapter,
-    const IDARG_IN_ADAPTER_INIT_FINISHED* in)
+// Create a monitor object for the current adapter. The description itself is
+// read by the callbacks from DeviceContext, so there is nothing to pass here
+// beyond the fixed monitor info.
+static NTSTATUS CreateMonitorObject(DeviceContext* context, IDDCX_MONITOR* monitor_out)
 {
-    if (!NT_SUCCESS(in->AdapterInitStatus)) {
-        return in->AdapterInitStatus;
-    }
-
     IDDCX_MONITOR_INFO info = {};
     info.Size = sizeof(info);
     // The transport is not HDMI, but the OS has no "virtual" output technology
@@ -175,7 +271,7 @@ static NTSTATUS EvtAdapterInitFinished(
     info.MonitorDescription.Size = sizeof(info.MonitorDescription);
     info.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
     // DataSize 0 with a null pointer is how IddCx requests an edid-less
-    // monitor; the OS falls back to the default mode list above.
+    // monitor; the OS falls back to the driver's default mode list.
     info.MonitorDescription.DataSize = 0;
     info.MonitorDescription.pData = nullptr;
 
@@ -188,14 +284,170 @@ static NTSTATUS EvtAdapterInitFinished(
     create.pMonitorInfo = &info;
 
     IDARG_OUT_MONITORCREATE created = {};
-    NTSTATUS status = IddCxMonitorCreate(adapter, &create, &created);
+    NTSTATUS status = IddCxMonitorCreate(context->adapter, &create, &created);
     if (!NT_SUCCESS(status)) {
         return status;
     }
-    MonitorGetContext(created.MonitorObject)->monitor = created.MonitorObject;
 
-    IDARG_OUT_MONITORARRIVAL arrival = {};
-    return IddCxMonitorArrival(created.MonitorObject, &arrival);
+    MonitorContext* monitor_context = MonitorGetContext(created.MonitorObject);
+    monitor_context->monitor = created.MonitorObject;
+    monitor_context->device_context = context;
+
+    *monitor_out = created.MonitorObject;
+    return STATUS_SUCCESS;
+}
+
+// Release the worker claim and queue another pass if a request arrived while
+// this callback was finishing. Callers must not hold `lock`.
+static VOID FinishRefresh(DeviceContext* context)
+{
+    bool pending = false;
+    {
+        ExclusiveLock lock(&context->lock);
+        context->worker_running = false;
+        pending = context->update_pending && context->adapter_ready && !context->shutting_down;
+    }
+    if (pending) {
+        WdfWorkItemEnqueue(context->refresh_work);
+    }
+}
+
+// Monitor (re)creation worker.
+//
+// IddCx builds the OS display mode list from the intersection of the monitor
+// description and the target modes, and the description is fixed for the
+// lifetime of a monitor object. Exposing a mode that was not in the original
+// description therefore requires an actual unplug/replug: depart the monitor,
+// create a new one, and let it arrive with the expanded description. Target
+// changes that stay inside the existing description only need
+// IddCxMonitorUpdateModes.
+//
+// This runs on a WDF worker thread so the IOCTL returns promptly and so no
+// driver lock has to be held across the IddCx calls. Those calls can invoke
+// the mode callbacks and EvtMonitorCleanup synchronously; all of them take
+// `lock`, which is never held here across a call.
+//
+// WDF may start a second callback for a work item that is re-enqueued while
+// the first is still running, so `worker_running` serializes the body.
+static VOID EvtRefreshWork(WDFWORKITEM work_item)
+{
+    DeviceContext* context = DeviceGetContext(
+        reinterpret_cast<WDFDEVICE>(WdfWorkItemGetParentObject(work_item)));
+
+    {
+        ExclusiveLock lock(&context->lock);
+        if (context->worker_running) {
+            // The active callback re-checks update_pending before it exits.
+            return;
+        }
+        context->worker_running = true;
+    }
+
+    for (;;) {
+        IDDCX_MONITOR monitor = nullptr;
+        bool recreate = false;
+        UINT generation = 0;
+        LibreTabMode targets[LIBRETAB_IDD_MAX_MODES];
+        UINT target_count = 0;
+        {
+            ExclusiveLock lock(&context->lock);
+            if (!context->update_pending || !context->adapter_ready || context->shutting_down) {
+                context->update_pending = false;
+                context->worker_running = false;
+                return;
+            }
+            context->update_pending = false;
+            monitor = context->monitor;
+            generation = context->description_generation;
+            recreate = monitor == nullptr ||
+                       context->monitor_description_generation != generation;
+            target_count = context->mode_count;
+            for (UINT i = 0; i < target_count; ++i) {
+                targets[i] = context->modes[i];
+            }
+        }
+
+        if (monitor == nullptr) {
+            IDDCX_MONITOR created = nullptr;
+            if (!NT_SUCCESS(CreateMonitorObject(context, &created))) {
+                // Leave the device without a monitor; the next host update
+                // queues the work item and tries again.
+                FinishRefresh(context);
+                return;
+            }
+            {
+                ExclusiveLock lock(&context->lock);
+                context->monitor = created;
+                context->monitor_description_generation = generation;
+            }
+            IDARG_OUT_MONITORARRIVAL arrival = {};
+            // The arrival may synchronously query the mode callbacks, so the
+            // monitor is published before this call.
+            if (!NT_SUCCESS(IddCxMonitorArrival(created, &arrival))) {
+                // Do not keep a never-arrived object as the live monitor.
+                ExclusiveLock lock(&context->lock);
+                if (context->monitor == created) {
+                    context->monitor = nullptr;
+                }
+            }
+            // Apply any update that arrived while this monitor was starting.
+            continue;
+        }
+
+        if (recreate) {
+            NTSTATUS status = IddCxMonitorDeparture(monitor);
+            {
+                ExclusiveLock lock(&context->lock);
+                if (NT_SUCCESS(status)) {
+                    // EvtMonitorCleanup normally clears this; keep the state
+                    // correct even if the framework ran it later.
+                    if (context->monitor == monitor) {
+                        context->monitor = nullptr;
+                    }
+                    // The departed monitor is gone, but this iteration already
+                    // consumed the update: ask the loop for one more pass so it
+                    // creates the replacement.
+                    context->update_pending = true;
+                } else if (context->monitor == nullptr) {
+                    // Departure failed, so the object is still usable.
+                    context->monitor = monitor;
+                    FinishRefresh(context);
+                    return;
+                }
+            }
+            continue;
+        }
+
+        IDDCX_TARGET_MODE target_modes[LIBRETAB_IDD_MAX_MODES];
+        CopyTargetModes(targets, target_count, target_count, target_modes);
+
+        IDARG_IN_UPDATEMODES update = {};
+        update.Reason = IDDCX_UPDATE_REASON_CONFIGURATION_CONSTRAINTS;
+        update.TargetModeCount = target_count;
+        update.pTargetModes = target_modes;
+        IddCxMonitorUpdateModes(monitor, &update);
+    }
+}
+
+// The OS calls this once when adapter initialization has finished (it is
+// asynchronous). Queue monitor creation through the same worker that handles
+// later description changes, so there is exactly one monitor lifecycle path.
+static NTSTATUS EvtAdapterInitFinished(
+    IDDCX_ADAPTER adapter,
+    const IDARG_IN_ADAPTER_INIT_FINISHED* in)
+{
+    if (!NT_SUCCESS(in->AdapterInitStatus)) {
+        return in->AdapterInitStatus;
+    }
+
+    DeviceContext* context = DeviceGetContext(AdapterGetContext(adapter)->device);
+    {
+        ExclusiveLock lock(&context->lock);
+        context->adapter_ready = true;
+        context->update_pending = true;
+    }
+    WdfWorkItemEnqueue(context->refresh_work);
+    return STATUS_SUCCESS;
 }
 
 // Mode changes are informational for now: there is no physical link to
@@ -210,6 +462,98 @@ static NTSTATUS EvtAdapterCommitModes(
     return STATUS_SUCCESS;
 }
 
+// Validate and record a host mode list, then queue the monitor worker.
+//
+// The target list is stored for the target-mode callback. The description is
+// the union of everything the OS has been shown, so it always contains the
+// target list; if adding a new mode overflows the fixed array, the description
+// starts over from the new list (the OS re-enumerates modes on the resulting
+// monitor re-creation anyway).
+static NTSTATUS ApplyModes(DeviceContext* context, const LibreTabSetModesRequest* request)
+{
+    if (request->version != LIBRETAB_IDD_CONTROL_VERSION || request->count == 0 ||
+        request->count > LIBRETAB_IDD_MAX_MODES) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    for (UINT32 i = 0; i < request->count; ++i) {
+        if (!CanRepresentMode(request->modes[i])) {
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    {
+        ExclusiveLock lock(&context->lock);
+        if (context->shutting_down) {
+            return STATUS_DEVICE_NOT_READY;
+        }
+
+        LibreTabMode description[LIBRETAB_IDD_MAX_MODES];
+        UINT description_count = context->description_count;
+        for (UINT i = 0; i < description_count; ++i) {
+            description[i] = context->description_modes[i];
+        }
+
+        bool changed = false;
+        if (!ExtendDescription(
+                description,
+                &description_count,
+                request->modes,
+                request->count,
+                &changed)) {
+            description_count = request->count;
+            for (UINT32 i = 0; i < request->count; ++i) {
+                description[i] = request->modes[i];
+            }
+            changed = true;
+        }
+
+        for (UINT32 i = 0; i < request->count; ++i) {
+            context->modes[i] = request->modes[i];
+        }
+        context->mode_count = request->count;
+
+        if (changed) {
+            for (UINT i = 0; i < description_count; ++i) {
+                context->description_modes[i] = description[i];
+            }
+            context->description_count = description_count;
+            ++context->description_generation;
+        }
+
+        context->update_pending = true;
+    }
+
+    WdfWorkItemEnqueue(context->refresh_work);
+    return STATUS_SUCCESS;
+}
+
+static VOID EvtDeviceIoControl(
+    WDFDEVICE device,
+    WDFREQUEST request,
+    size_t output_buffer_length,
+    size_t input_buffer_length,
+    ULONG io_control_code)
+{
+    UNREFERENCED_PARAMETER(output_buffer_length);
+    UNREFERENCED_PARAMETER(input_buffer_length);
+
+    if (io_control_code != LIBRETAB_IDD_IOCTL_SET_MODES) {
+        WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
+        return;
+    }
+
+    LibreTabSetModesRequest* input = nullptr;
+    NTSTATUS status = WdfRequestRetrieveInputBuffer(
+        request,
+        sizeof(*input),
+        reinterpret_cast<void**>(&input),
+        nullptr);
+    if (NT_SUCCESS(status)) {
+        status = ApplyModes(DeviceGetContext(device), input);
+    }
+    WdfRequestComplete(request, status);
+}
+
 // ---------------------------------------------------------------------------
 // WDF plumbing
 
@@ -222,7 +566,16 @@ static NTSTATUS EvtDeviceD0Entry(
     DeviceContext* context = DeviceGetContext(device);
     if (context->adapter != nullptr) {
         // D0 can be entered more than once (idle power-down); the adapter is
-        // created once and lives as long as the device.
+        // created once and lives as long as the device. Re-queue a refresh so
+        // a monitor lost across a stop/restart is re-created with the current
+        // mode list, and so a previous EvtDeviceReleaseHardware teardown does
+        // not leave the worker permanently disabled.
+        {
+            ExclusiveLock lock(&context->lock);
+            context->shutting_down = false;
+            context->update_pending = true;
+        }
+        WdfWorkItemEnqueue(context->refresh_work);
         return STATUS_SUCCESS;
     }
 
@@ -245,9 +598,13 @@ static NTSTATUS EvtDeviceD0Entry(
     caps.EndPointDiagnostics.pHardwareVersion = &version;
     caps.EndPointDiagnostics.pFirmwareVersion = &version;
 
+    WDF_OBJECT_ATTRIBUTES adapter_attributes;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&adapter_attributes, AdapterContext);
+
     IDARG_IN_ADAPTER_INIT init = {};
     init.WdfDevice = device;
     init.pCaps = &caps;
+    init.ObjectAttributes = &adapter_attributes;
 
     IDARG_OUT_ADAPTER_INIT out = {};
     NTSTATUS status = IddCxAdapterInitAsync(&init, &out);
@@ -257,8 +614,30 @@ static NTSTATUS EvtDeviceD0Entry(
         // so a later D0 entry (idle power-down) does not create a second
         // adapter for the same device.
         context->adapter = out.AdapterObject;
+        AdapterGetContext(out.AdapterObject)->device = device;
     }
     return status;
+}
+
+// Called during device removal, before the adapter and its monitor children
+// are torn down. Stop the monitor worker first so it cannot call IddCx while
+// the framework is deleting the objects it operates on.
+static NTSTATUS EvtDeviceReleaseHardware(
+    WDFDEVICE device,
+    WDFCMRESLIST resources)
+{
+    UNREFERENCED_PARAMETER(resources);
+
+    DeviceContext* context = DeviceGetContext(device);
+    {
+        ExclusiveLock lock(&context->lock);
+        context->shutting_down = true;
+        context->update_pending = false;
+    }
+    if (context->refresh_work != nullptr) {
+        WdfWorkItemFlush(context->refresh_work);
+    }
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS EvtDeviceAdd(
@@ -276,6 +655,7 @@ static NTSTATUS EvtDeviceAdd(
     config.EvtIddCxMonitorQueryTargetModes = EvtMonitorQueryTargetModes;
     config.EvtIddCxMonitorAssignSwapChain = EvtMonitorAssignSwapChain;
     config.EvtIddCxMonitorUnassignSwapChain = EvtMonitorUnassignSwapChain;
+    config.EvtIddCxDeviceIoControl = EvtDeviceIoControl;
 
     NTSTATUS status = IddCxDeviceInitConfig(device_init, &config);
     if (!NT_SUCCESS(status)) {
@@ -285,7 +665,13 @@ static NTSTATUS EvtDeviceAdd(
     WDF_PNPPOWER_EVENT_CALLBACKS power;
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&power);
     power.EvtDeviceD0Entry = EvtDeviceD0Entry;
+    power.EvtDeviceReleaseHardware = EvtDeviceReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(device_init, &power);
+
+    // The control interface changes OS display state and must not be writable
+    // by every user. UMDF drivers cannot call WdfDeviceInitAssignSDDLString;
+    // the equivalent SDDL lives in LibreTabIdd.inf ("Security" under the
+    // hardware key) and covers the device interface as well.
 
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, DeviceContext);
@@ -296,7 +682,31 @@ static NTSTATUS EvtDeviceAdd(
         return status;
     }
 
-    return IddCxDeviceInitialize(device);
+    DeviceContext* context = DeviceGetContext(device);
+    InitializeSRWLock(&context->lock);
+    for (UINT i = 0; i < kDefaultModeCount; ++i) {
+        context->modes[i] = kDefaultModes[i];
+        context->description_modes[i] = kDefaultModes[i];
+    }
+    context->mode_count = kDefaultModeCount;
+    context->description_count = kDefaultModeCount;
+    context->description_generation = 1;
+
+    WDF_WORKITEM_CONFIG work_config;
+    WDF_WORKITEM_CONFIG_INIT(&work_config, EvtRefreshWork);
+    WDF_OBJECT_ATTRIBUTES work_attributes;
+    WDF_OBJECT_ATTRIBUTES_INIT(&work_attributes);
+    work_attributes.ParentObject = device;
+    status = WdfWorkItemCreate(&work_config, &work_attributes, &context->refresh_work);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    status = IddCxDeviceInitialize(device);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    return WdfDeviceCreateDeviceInterface(device, &LIBRETAB_IDD_CONTROL_INTERFACE, nullptr);
 }
 
 extern "C" DRIVER_INITIALIZE DriverEntry;

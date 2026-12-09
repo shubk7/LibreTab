@@ -21,13 +21,24 @@ use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use libretab_proto::messages::{DisplayMode, MAX_DISPLAY_MODES};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_ListW, CONFIGRET, CR_SUCCESS,
+};
 use windows::Win32::Devices::Enumeration::Pnp::{
     HSWDEVICE, SW_DEVICE_CREATE_INFO, SWDeviceCapabilitiesDriverRequired,
     SWDeviceCapabilitiesRemovable, SWDeviceCapabilitiesSilentInstall, SWDeviceLifetimeHandle,
     SwDeviceClose, SwDeviceCreate, SwDeviceSetLifetime,
 };
-use windows::Win32::Foundation::E_ACCESSDENIED;
-use windows::core::{Error, HRESULT, PCWSTR, w};
+use windows::Win32::Foundation::{
+    CloseHandle, E_ACCESSDENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_WRITE, HANDLE,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::core::{Error, GUID, HRESULT, PCWSTR, w};
 
 use crate::DisplayError;
 
@@ -37,6 +48,34 @@ const INSTANCE_ID: &str = "LibreTabIdd";
 const HARDWARE_ID: &str = "Root\\LibreTabIdd";
 const DEVICE_DESCRIPTION: &str = "LibreTab Virtual Display";
 const CREATE_TIMEOUT: Duration = Duration::from_secs(15);
+// The device interface is registered by EvtDeviceAdd, which can run slightly
+// after SwDeviceCreate's callback reports the PnP device. Bound the wait so a
+// genuinely absent driver still fails.
+const CONTROL_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROL_OPEN_RETRY: Duration = Duration::from_millis(100);
+
+// Must match driver/windows/Control.h.
+const CONTROL_INTERFACE: GUID = GUID::from_u128(0x56577cb7_ab12_4691_ae87_e9f1cb58a2f9);
+const CONTROL_VERSION: u32 = 1;
+const IOCTL_SET_MODES: u32 = 0x0022_a000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ControlMode {
+    width: u32,
+    height: u32,
+    refresh_mhz: u32,
+}
+
+#[repr(C)]
+struct SetModesRequest {
+    version: u32,
+    count: u32,
+    modes: [ControlMode; MAX_DISPLAY_MODES],
+}
+
+const _: () = assert!(size_of::<ControlMode>() == 12);
+const _: () = assert!(size_of::<SetModesRequest>() == 776);
 
 /// An owned LibreTab software device and its virtual monitor.
 ///
@@ -154,6 +193,26 @@ impl IddCxDevice {
     pub fn instance_id(&self) -> Option<&str> {
         self.instance_id.as_deref()
     }
+
+    /// Open the local control interface belonging to this device.
+    ///
+    /// # Errors
+    /// Returns [`DisplayError::Backend`] if the driver interface is not yet
+    /// present or cannot be opened with administrator access.
+    pub fn control(&self) -> Result<IddCxControl, DisplayError> {
+        IddCxControl::open_for_device(self.instance_id())
+    }
+
+    /// Replace the monitor's advertised mode list. The first mode is
+    /// preferred; refresh rates are passed through in millihertz.
+    ///
+    /// # Errors
+    /// Returns [`DisplayError::InvalidModeList`] for an empty/oversized list,
+    /// [`DisplayError::InvalidMode`] for a mode outside protocol limits, or
+    /// [`DisplayError::Backend`] if the driver rejects the update.
+    pub fn set_modes(&self, modes: &[DisplayMode]) -> Result<(), DisplayError> {
+        self.control()?.set_modes(modes)
+    }
 }
 
 impl Drop for IddCxDevice {
@@ -161,6 +220,201 @@ impl Drop for IddCxDevice {
         // SAFETY: this object uniquely owns the handle and closes it once.
         unsafe { SwDeviceClose(self.handle) };
     }
+}
+
+/// An open handle to the LibreTab driver's local control interface.
+///
+/// This is separate from [`IddCxDevice`] so a control client can update an
+/// existing monitor without trying to create a second software device.
+pub struct IddCxControl {
+    handle: HANDLE,
+}
+
+// SAFETY: the file handle is only used by DeviceIoControl through `&self` and
+// by CloseHandle in Drop. Moving it transfers ownership without concurrency.
+unsafe impl Send for IddCxControl {}
+
+impl IddCxControl {
+    /// Open the present LibreTab control interface.
+    ///
+    /// The current driver supports one device. Future multi-monitor support
+    /// should open through [`IddCxDevice::control`] instead, which filters by
+    /// the PnP instance ID.
+    ///
+    /// # Errors
+    /// Returns [`DisplayError::Backend`] if no interface is present or the
+    /// caller cannot open it.
+    pub fn open() -> Result<Self, DisplayError> {
+        Self::open_for_device(None)
+    }
+
+    fn open_for_device(instance_id: Option<&str>) -> Result<Self, DisplayError> {
+        let deadline = Instant::now() + CONTROL_OPEN_TIMEOUT;
+        loop {
+            if let Some(control) = Self::try_open(instance_id)? {
+                return Ok(control);
+            }
+            if Instant::now() >= deadline {
+                return Err(DisplayError::Backend(
+                    "the LibreTab driver control interface is not present".into(),
+                ));
+            }
+            // Setup code calls this, not the video hot path. A short blocking
+            // wait is simpler than making the device-creation API asynchronous.
+            std::thread::sleep(CONTROL_OPEN_RETRY);
+        }
+    }
+
+    fn try_open(instance_id: Option<&str>) -> Result<Option<Self>, DisplayError> {
+        let filter = instance_id.map(wide);
+        let filter_ptr = filter
+            .as_ref()
+            .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr()));
+
+        let mut length = 0_u32;
+        // SAFETY: `length` is a valid out pointer and the optional device ID
+        // is a live NUL-terminated UTF-16 string.
+        let result = unsafe {
+            CM_Get_Device_Interface_List_SizeW(
+                &mut length,
+                &CONTROL_INTERFACE,
+                filter_ptr,
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            )
+        };
+        if result != CR_SUCCESS {
+            return Err(cm_error("could not size the device interface list", result));
+        }
+        if length == 0 {
+            return Ok(None);
+        }
+
+        let mut path = vec![0_u16; length as usize];
+        // SAFETY: `path` has exactly the capacity returned by the size call,
+        // and the other arguments are unchanged.
+        let result = unsafe {
+            CM_Get_Device_Interface_ListW(
+                &CONTROL_INTERFACE,
+                filter_ptr,
+                &mut path,
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            )
+        };
+        if result != CR_SUCCESS {
+            return Err(cm_error("could not list the device interface", result));
+        }
+        if path.first() == Some(&0) {
+            return Ok(None);
+        }
+
+        // SAFETY: the configuration-manager list is a NUL-terminated device
+        // interface path valid for this call. No security attributes or
+        // template handle are needed.
+        let handle = match unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()),
+                GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        } {
+            Ok(handle) => handle,
+            // The interface can disappear between the list call and CreateFile
+            // if the device is being removed. Treat it like a missing device so
+            // the caller can retry or report absence.
+            Err(err)
+                if err.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0)
+                    || err.code() == HRESULT::from_win32(ERROR_PATH_NOT_FOUND.0) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => {
+                return Err(api_error(
+                    "could not open the LibreTab control interface",
+                    &err,
+                ));
+            }
+        };
+        Ok(Some(Self { handle }))
+    }
+
+    /// Replace the monitor's advertised mode list. The first mode is
+    /// preferred; refresh rates are passed through in millihertz.
+    ///
+    /// # Errors
+    /// Returns [`DisplayError::InvalidModeList`] for an empty/oversized list,
+    /// [`DisplayError::InvalidMode`] for a mode outside protocol limits, or
+    /// [`DisplayError::Backend`] if the driver rejects the update.
+    pub fn set_modes(&self, modes: &[DisplayMode]) -> Result<(), DisplayError> {
+        let request = build_set_modes_request(modes)?;
+        // SAFETY: `request` is a fixed-size repr(C) input buffer that lives
+        // for the synchronous call. There is no output or overlapped state.
+        unsafe {
+            DeviceIoControl(
+                self.handle,
+                IOCTL_SET_MODES,
+                Some((&request as *const SetModesRequest).cast()),
+                size_of::<SetModesRequest>() as u32,
+                None,
+                0,
+                None,
+                None,
+            )
+        }
+        .map_err(|err| api_error("the driver rejected the mode update", &err))
+    }
+}
+
+impl Drop for IddCxControl {
+    fn drop(&mut self) {
+        // SAFETY: this object uniquely owns the file handle and closes it once.
+        if let Err(err) = unsafe { CloseHandle(self.handle) } {
+            // Drop cannot report this; it indicates a harness/programming
+            // error rather than a recoverable runtime condition.
+            debug_assert!(false, "CloseHandle failed for IddCxControl: {err}");
+        }
+    }
+}
+
+fn build_set_modes_request(modes: &[DisplayMode]) -> Result<SetModesRequest, DisplayError> {
+    if modes.is_empty() {
+        return Err(DisplayError::InvalidModeList(
+            "at least one display mode is required".into(),
+        ));
+    }
+    if modes.len() > MAX_DISPLAY_MODES {
+        return Err(DisplayError::InvalidModeList(format!(
+            "{} display modes exceeds {MAX_DISPLAY_MODES}",
+            modes.len()
+        )));
+    }
+
+    let mut request = SetModesRequest {
+        version: CONTROL_VERSION,
+        count: modes.len() as u32,
+        modes: [ControlMode {
+            width: 0,
+            height: 0,
+            refresh_mhz: 0,
+        }; MAX_DISPLAY_MODES],
+    };
+    for (index, mode) in modes.iter().copied().enumerate() {
+        mode.validate()
+            .map_err(|source| DisplayError::InvalidMode { mode, source })?;
+        request.modes[index] = ControlMode {
+            width: u32::from(mode.width),
+            height: u32::from(mode.height),
+            refresh_mhz: mode.refresh_mhz,
+        };
+    }
+    Ok(request)
+}
+
+fn cm_error(action: &str, result: CONFIGRET) -> DisplayError {
+    DisplayError::Backend(format!("{action} (CONFIGRET {})", result.0))
 }
 
 #[derive(Default)]
@@ -223,7 +477,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn api_error(action: &str, err: &Error) -> DisplayError {
     let mut message = format!("{action}: {err}");
     if err.code() == E_ACCESSDENIED {
-        message.push_str("; SwDeviceCreate requires administrator access");
+        message.push_str("; administrator access is required");
     }
     DisplayError::Backend(message)
 }
@@ -246,7 +500,10 @@ fn multi_sz(items: &[&str]) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{multi_sz, wide};
+    use libretab_proto::messages::{DisplayMode, MAX_DISPLAY_MODES};
+
+    use super::{CONTROL_VERSION, IOCTL_SET_MODES, build_set_modes_request, multi_sz, wide};
+    use crate::DisplayError;
 
     #[test]
     fn wide_string_is_nul_terminated() {
@@ -260,5 +517,58 @@ mod tests {
             [65, 0, 66, 67, 0, 0],
             "each entry and then the list itself must be terminated"
         );
+    }
+
+    #[test]
+    fn mode_request_preserves_order_and_millihertz() {
+        let modes = [
+            DisplayMode {
+                width: 2000,
+                height: 1200,
+                refresh_mhz: 59_940,
+            },
+            DisplayMode {
+                width: 1280,
+                height: 720,
+                refresh_mhz: 60_000,
+            },
+        ];
+        let request = build_set_modes_request(&modes).unwrap();
+        assert_eq!(request.version, CONTROL_VERSION);
+        assert_eq!(request.count, 2);
+        assert_eq!(request.modes[0].width, 2000);
+        assert_eq!(request.modes[0].height, 1200);
+        assert_eq!(request.modes[0].refresh_mhz, 59_940);
+        assert_eq!(request.modes[1].width, 1280);
+        assert_eq!(IOCTL_SET_MODES, 0x0022_a000);
+    }
+
+    #[test]
+    fn mode_request_rejects_empty_oversized_and_invalid_lists() {
+        assert!(matches!(
+            build_set_modes_request(&[]),
+            Err(DisplayError::InvalidModeList(_))
+        ));
+        let too_many = vec![
+            DisplayMode {
+                width: 2000,
+                height: 1200,
+                refresh_mhz: 60_000,
+            };
+            MAX_DISPLAY_MODES + 1
+        ];
+        assert!(matches!(
+            build_set_modes_request(&too_many),
+            Err(DisplayError::InvalidModeList(_))
+        ));
+        let invalid = [DisplayMode {
+            width: 2000,
+            height: 1200,
+            refresh_mhz: 0,
+        }];
+        assert!(matches!(
+            build_set_modes_request(&invalid),
+            Err(DisplayError::InvalidMode { .. })
+        ));
     }
 }

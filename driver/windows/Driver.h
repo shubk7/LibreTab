@@ -15,21 +15,59 @@
 #include <wdf.h>
 #include <iddcx.h>
 
+#include "Control.h"
+
 // Number of virtual monitors a single device instance can host. LibreTab
 // mirrors one tablet panel, so one connector is enough; the value also has to
 // match the INF and the max mode count below.
 constexpr UINT kMaxMonitors = 1;
 
-// Per-device state. `caps` and `version` must stay alive for the lifetime of
-// the adapter because the endpoint diagnostics strings and version pointers
-// refer to them.
+// Per-device state.
+//
+// `caps` and `version` must stay alive for the lifetime of the adapter because
+// the endpoint diagnostics strings and version pointers refer to them.
+//
+// `lock` protects every mutable field below. It is never held across an IddCx
+// call: those calls can synchronously invoke the mode callbacks (which take
+// the same lock) or monitor cleanup (which takes it too).
+//
+// `modes` is the current target list (the tablet's modes right now).
+// `description_modes` is the union of every mode this monitor has been asked
+// to expose. IddCx builds the effective display list from the intersection of
+// the monitor description and target modes, so a mode that is not in the
+// description can never be selected. Growing the description requires a
+// monitor departure/arrival; changing only the target list does not.
+// `description_generation` is bumped whenever the description changes, so the
+// refresh worker can tell whether the live monitor still matches it.
 struct DeviceContext {
     IDDCX_ADAPTER adapter = nullptr;
     IDDCX_ADAPTER_CAPS caps{};
     IDDCX_ENDPOINT_VERSION version{};
+    SRWLOCK lock = SRWLOCK_INIT;
+    LibreTabMode modes[LIBRETAB_IDD_MAX_MODES]{};
+    UINT mode_count = 0;
+    LibreTabMode description_modes[LIBRETAB_IDD_MAX_MODES]{};
+    UINT description_count = 0;
+    UINT description_generation = 1;
+    UINT monitor_description_generation = 0;
+    IDDCX_MONITOR monitor = nullptr;
+    WDFWORKITEM refresh_work = nullptr;
+    bool update_pending = false;
+    // WDF may run a second callback for the same work item while the first is
+    // still executing, so the worker claims this flag before touching IddCx.
+    bool worker_running = false;
+    bool adapter_ready = false;
+    bool shutting_down = false;
 };
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DeviceContext, DeviceGetContext)
+
+// The adapter-init callback needs the WDF device to find the context above.
+struct AdapterContext {
+    WDFDEVICE device = nullptr;
+};
+
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(AdapterContext, AdapterGetContext)
 
 class SwapChainProcessor;
 
@@ -37,6 +75,7 @@ class SwapChainProcessor;
 // between EvtIddCxMonitorAssignSwapChain and EvtIddCxMonitorUnassignSwapChain.
 struct MonitorContext {
     IDDCX_MONITOR monitor = nullptr;
+    DeviceContext* device_context = nullptr;
     SwapChainProcessor* swap_chain = nullptr;
 };
 

@@ -44,6 +44,11 @@ AddReg=LibreTabIdd_HardwareSettings
 [LibreTabIdd_HardwareSettings]
 HKR,, "UpperFilters", %REG_MULTI_SZ%, "IndirectKmd"
 HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "LibreTabIddGroup"
+; Only SYSTEM and built-in Administrators may open the control interface.
+; This is the UMDF equivalent of WdfDeviceInitAssignSDDLString, which the
+; framework does not provide for user-mode drivers, and it protects the
+; device interface because the interface inherits the device's descriptor.
+HKR,, "Security",, "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
 
 [LibreTabIdd_Install.NT.Services]
 Include=WUDFRD.inf

@@ -29,7 +29,7 @@ pub use fake::{FakeDisplay, FakeFrameBehavior};
 pub use frame::{CapturedFrame, DirtyRect};
 pub use libretab_encode::PixelFormat;
 #[cfg(windows)]
-pub use swdevice::IddCxDevice;
+pub use swdevice::{IddCxControl, IddCxDevice};
 
 /// A host virtual display backend.
 ///
