@@ -87,7 +87,11 @@ if (-not $NoDriver) {
     if ($LASTEXITCODE -eq 3010) {
         throw 'pnputil needs a reboot to finish the driver install; reboot, then run install.ps1 again'
     }
-    if ($LASTEXITCODE -ne 0) {
+    # 0x103 (259, ERROR_NO_MORE_ITEMS) means the package was already staged and
+    # no device or driver changed. On a first install the SwDeviceCreate host
+    # creates the device after this script, so "no matching device" also lands
+    # here; PnP binds the staged package when the device appears.
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 259) {
         throw "pnputil failed to install $inf (exit $LASTEXITCODE)"
     }
 }

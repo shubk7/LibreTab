@@ -39,7 +39,8 @@ Not implemented yet:
 - A signed driver and a production installer. The `.zip` bundle's `install.ps1`
   trusts the test certificate and registers the helper as a per-user logon task,
   but the driver is still test-signed and the archive is not attached to
-  releases yet.
+  releases yet. `just vm-driver win11 installer` runs the bundle's own install
+  and uninstall scripts in the VM and checks the result.
 
 ## Privileged host
 
@@ -90,6 +91,7 @@ just vm-driver win11 helper   # unprivileged client through the elevated helper,
 just vm-driver win11 ipc      # libretabd named-pipe status, duplicate bind and shutdown
 just vm-driver win11 gui      # build and launch the dashboard (window and tray) against the daemon
 just vm-driver win11 dist     # build the Windows .zip bundle and verify its contents
+just vm-driver win11 installer # install the bundle, verify helper/device/doctor, then uninstall
 ```
 
 To exercise a live mode change, pass the same list to the control client and
@@ -134,7 +136,9 @@ from a `-RunLevel Limited` task. The client never touches the control interface
 or the section by name; it asks the helper for the ring and maps the handles the
 helper duplicated into its process. The stage checks 2000x1200, then keeps the
 client running across a switch to 1920x1080 so the backend's generation
-re-attach is exercised. The helper's log is `C:\libretab-helper.log`.
+re-attach is exercised. It then runs `libretab doctor`, whose Windows checks
+probe the helper's pipe and frame ring. The helper's log is
+`C:\libretab-helper.log`.
 
 `ipc` checks the daemon side of the same M3 work: it builds `libretabd` and
 `libretab` without FFmpeg, starts the daemon from a limited console-session

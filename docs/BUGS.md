@@ -74,8 +74,37 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-053 | fixed | testing (VM) | Windows 11 | The frame harness captured one frame because the animation script threw before showing its window, leaving the virtual display static | this commit |
 | B-054 | fixed | build | Windows 11 | The VM helper stage had no `libretab-display-host.exe` because `cargo build --example` builds only examples of the named package, not its binaries | this commit |
 | B-055 | fixed | ipc | Windows 11 | Both named-pipe servers read `GetLastError` after `LocalFree`, so a failed `CreateNamedPipe` could report the wrong error and miss "already running" | this commit |
+| B-056 | fixed | cli | Windows 11 | `libretab doctor` ran the Linux-only evdi and DRM checks on Windows, reporting two blocking failures on a correct install instead of checking the IddCx helper | this commit |
+| B-057 | fixed | packaging | Windows 11 | The bundle's `install.ps1` treated pnputil's 259 "package already staged, nothing changed" as a failure, so reinstalling over an existing package aborted before registering the helper | this commit |
 
 ## Entries
+
+### B-057: Reinstalling the bundle failed on pnputil's "nothing changed" code
+- Status: fixed
+- Area: packaging / Windows display
+- Platform: Windows 11
+- Found: 2026-12-09, the first `just vm-driver win11 installer` run.
+- Steps to reproduce: run the bundle's `install.ps1 -TrustTestCertificate` on a machine where the LibreTab driver package is already staged (or where no matching device exists yet).
+- Expected: the install continues, registers the helper logon task and starts it.
+- Actual: `pnputil /add-driver ... /install` printed "Driver package is up-to-date on device" and exited 259; `install.ps1` threw "pnputil failed to install ... (exit 259)" and never registered the task.
+- Evidence: the elevated task output in `%TEMP%\libretab-install.out` from the VM `installer` stage.
+- Root cause: 259 is `ERROR_NO_MORE_ITEMS`, which pnputil uses when the package is already up to date or no device matches. The script treated every non-zero code except 3010 as fatal.
+- Fix: `packaging/windows/install.ps1` accepts 259 with a comment: a first install has no device until `libretab-display-host` calls `SwDeviceCreate`, and PnP binds the staged package then.
+- Regression test: `just vm-driver win11 installer` runs the bundle's install and uninstall scripts against a VM that already has the test driver staged.
+
+### B-056: Windows doctor reported Linux display failures and never checked the helper
+- Status: fixed
+- Area: cli / Windows display
+- Platform: Windows 11
+- Found: 2026-12-09, while planning the daemon-side display verification after the Windows dashboard landed.
+- Steps to reproduce: run `libretab doctor` on Windows with the driver installed and the display helper running.
+- Expected: the helper and its frame ring are probed, as the daemon would; the evdi, DRM, session and compositor checks do not apply.
+- Actual: `doctor` unconditionally ran `evdi_module_check`, `evdi_add_check` and `drm_check` against `/sys` and `/dev/dri`, so it reported "evdi module" and "DRM devices" as FAIL on a healthy Windows host; `libevdi` was a generic warning; and the display path was never checked.
+- Evidence: `collect` built the same check list on every platform; the non-Windows `libevdi_check` stub warned "not used on this platform".
+- Root cause: the check list was written for Linux and platform-gated only individual helpers, not the list itself.
+- Fix: `crates/libretab-cli/src/doctor.rs` has separate `collect` functions. Windows probes `\\.\pipe\LibreTabDisplayHost` with the daemon's own `HelperClient`, reports the ring geometry and generation (or "monitor idle"), and fails with the command to start when the helper is missing. Session, compositor, evdi and DRM checks are `#[cfg(unix)]`.
+- Regression test: `just vm-driver win11 helper` runs `libretab doctor` after the capture and fails unless it reports the display helper as healthy at 2000x1200. A unit test cannot create the helper pipe; the VM stage covers the real path.
+- Notes: doctor still treats a missing helper as blocking, matching evdi's missing module on Linux, because no session can start a display without it.
 
 ### B-055: A failed pipe creation could report the wrong Windows error
 - Status: fixed

@@ -92,6 +92,7 @@ pub fn run(socket: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 fn collect(socket: &Path) -> Vec<Check> {
     let data_dir = default_data_dir();
     vec![
@@ -108,11 +109,27 @@ fn collect(socket: &Path) -> Vec<Check> {
     ]
 }
 
+/// Windows checks: the display comes from the IddCx helper, so probing its
+/// pipe covers what evdi checks cover on Linux.
+#[cfg(windows)]
+fn collect(socket: &Path) -> Vec<Check> {
+    let data_dir = default_data_dir();
+    vec![
+        display_helper_check(),
+        store_check(),
+        settings_check(data_dir.as_deref().ok()),
+        daemon_check(socket),
+        adb_check(),
+    ]
+}
+
 /// Read an environment variable, treating an empty value as unset.
+#[cfg(unix)]
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+#[cfg(unix)]
 fn session_check(kind: Option<&str>) -> Check {
     match kind {
         Some(kind) if kind.eq_ignore_ascii_case("wayland") => Check::ok("session", "Wayland"),
@@ -131,6 +148,7 @@ fn session_check(kind: Option<&str>) -> Check {
     }
 }
 
+#[cfg(unix)]
 fn compositor_check(desktop: Option<&str>) -> Check {
     let desktop = desktop.unwrap_or("");
     let upper = desktop.to_ascii_uppercase();
@@ -149,6 +167,7 @@ fn compositor_check(desktop: Option<&str>) -> Check {
     }
 }
 
+#[cfg(unix)]
 fn evdi_module_check(sys: &Path) -> Check {
     if sys.join("module/evdi").is_dir() {
         Check::ok("evdi module", "loaded")
@@ -160,6 +179,7 @@ fn evdi_module_check(sys: &Path) -> Check {
     }
 }
 
+#[cfg(unix)]
 fn evdi_add_check(sys: &Path) -> Check {
     let add = sys.join("devices/evdi/add");
     if !add.exists() {
@@ -195,14 +215,7 @@ fn libevdi_check() -> Check {
     }
 }
 
-#[cfg(not(unix))]
-fn libevdi_check() -> Check {
-    Check::warn(
-        "libevdi",
-        "not used on this platform (IddCx is the Windows backend)",
-    )
-}
-
+#[cfg(unix)]
 fn drm_check(dir: &Path) -> Check {
     let mut nodes: Vec<String> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
@@ -237,6 +250,43 @@ fn drm_check(dir: &Path) -> Check {
             "DRM devices",
             format!("{} ({readable} readable)", nodes.join(", ")),
         )
+    }
+}
+
+#[cfg(windows)]
+fn display_helper_check() -> Check {
+    use std::time::Duration;
+
+    // Short timeout: doctor must stay responsive, and the helper is local.
+    let mut client = match libretab_display::HelperClient::connect(Duration::from_secs(1)) {
+        Ok(client) => client,
+        Err(err) => {
+            return Check::fail(
+                "display helper",
+                format!("{err}; run libretab-display-host.exe (install.ps1 registers it at logon)"),
+            );
+        }
+    };
+    match client.frame_info() {
+        Ok(info) if info.generation == 0 => Check::ok(
+            "display helper",
+            "running; no frame ring yet (the monitor has not presented a frame)",
+        ),
+        Ok(info) => Check::ok(
+            "display helper",
+            format!(
+                "running; ring {}x{} at {:.1} Hz, {} slots (generation {})",
+                info.width,
+                info.height,
+                f64::from(info.refresh_mhz) / 1000.0,
+                info.slot_count,
+                info.generation
+            ),
+        ),
+        Err(err) => Check::fail(
+            "display helper",
+            format!("running but the frame ring query failed: {err}"),
+        ),
     }
 }
 
@@ -415,6 +465,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     #[test]
     fn accepts_only_wayland_sessions() {
         assert_eq!(session_check(Some("wayland")).level, Level::Ok);
@@ -423,6 +474,7 @@ mod tests {
         assert_eq!(session_check(None).level, Level::Warn);
     }
 
+    #[cfg(unix)]
     #[test]
     fn kwin_is_the_supported_compositor() {
         assert_eq!(compositor_check(Some("KDE")).level, Level::Ok);
@@ -430,6 +482,7 @@ mod tests {
         assert_eq!(compositor_check(None).level, Level::Warn);
     }
 
+    #[cfg(unix)]
     #[test]
     fn detects_the_evdi_module_and_node_permissions() {
         let sys = temp_dir("evdi");
@@ -493,6 +546,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn reports_drm_nodes() {
         let dir = temp_dir("drm");

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and check the Windows IddCx driver in the persistent dev VM.
 #
-# Usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui|dist]
+# Usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui|dist|installer]
 #
 # build   copies driver/windows and the Rust workspace into the guest, then
 #         compiles the driver and the SoftwareDevice host with the toolchain
@@ -14,12 +14,16 @@
 # frames  animates the console desktop and asserts the frame ring delivers
 #         frames to the Rust host (size, rate and changing content)
 # helper  runs the privileged display helper elevated and an unprivileged
-#         client through it; asserts frames arrive and survive a mode change
+#         client through it; asserts frames arrive and survive a mode change,
+#         then checks `libretab doctor` reports the helper and ring as healthy
 # ipc     starts libretabd in the console session and checks the Windows
 #         named-pipe IPC from a second session (status, duplicate bind, shutdown)
 # gui     builds the Slint dashboard, starts it in the console session against
 #         libretabd and fails unless it creates its window and stays alive
 # dist    builds the Windows release bundle and checks its contents
+# installer builds the bundle, runs its install.ps1 elevated, verifies the
+#         installed helper/device/doctor, then runs uninstall.ps1 and verifies
+#         the removal
 #
 # The dev overlay keeps the toolchain between runs; the base image is never
 # modified.
@@ -31,11 +35,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 vm=${1:-}
 stage=${2:-build}
-[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui|dist]"
+[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui|dist|installer]"
 # acl, frames and helper only need the installed device and the built host.
 case "$stage" in
-    build | install | check | acl | frames | helper | ipc | gui | dist) ;;
-    *) vm_die "unknown stage '$stage' (expected build, install, check, acl, frames, helper, ipc, gui or dist)" ;;
+    build | install | check | acl | frames | helper | ipc | gui | dist | installer) ;;
+    *) vm_die "unknown stage '$stage' (expected build, install, check, acl, frames, helper, ipc, gui, dist or installer)" ;;
 esac
 
 load_env
@@ -80,7 +84,7 @@ ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-build
 ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDeviceHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-ScheduledTask -TaskName "LibreTabDisplayHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "swdevice" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Get-Process -Name "libretab-display-host" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2'
 
 vm_log "building the Rust software-device host"
-ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-display --example swdevice --example display_client; if ($LASTEXITCODE -ne 0) { throw "Rust host build failed (exit $LASTEXITCODE)" }; cargo build --release -p libretab-display-host; if ($LASTEXITCODE -ne 0) { throw "Display helper build failed (exit $LASTEXITCODE)" }'
+ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-display --example swdevice --example display_client; if ($LASTEXITCODE -ne 0) { throw "Rust host build failed (exit $LASTEXITCODE)" }; cargo build --release -p libretab-display-host -p libretab-cli --no-default-features; if ($LASTEXITCODE -ne 0) { throw "Display helper/CLI build failed (exit $LASTEXITCODE)" }'
 
 if [ "$stage" = build ]; then
     vm_log "driver built; package is C:\\libretab-driver\\x64\\Release\\LibreTabIdd"
@@ -417,6 +421,16 @@ POWERSHELL
     capture_across_mode_change 1920x1080@60 1920x1080
     switch_helper_mode 2000x1200@60
 
+    # Doctor is the check users run before streaming. On Windows it probes the
+    # helper pipe and the frame ring, which proves the daemon's path end to end.
+    vm_log "checking libretab doctor against the running helper"
+    doctor_output=$(ssh_guest '& "C:\libretab-host\target\release\libretab.exe" doctor 2>&1; exit $LASTEXITCODE' 2>&1) || true
+    printf '%s\n' "$doctor_output"
+    case "$doctor_output" in
+        *"ok   display helper"*"2000x1200"*) ;;
+        *) vm_die "libretab doctor did not report the helper and its 2000x1200 ring as healthy" ;;
+    esac
+
     ssh_guest 'Get-ScheduledTask -TaskName "LibreTabAnimate" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-ScheduledTask -TaskName "LibreTabDisplayHost" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "libretab-display-host" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
     vm_log "the privileged helper path delivered frames and survived a mode change"
     exit 0
@@ -591,6 +605,102 @@ POWERSHELL
         vm_die "libretabd did not exit cleanly after shutdown (task exit $result)"
     fi
     vm_log "the dashboard built, connected, rendered its window and created its tray icon over the Windows IPC"
+    exit 0
+fi
+
+if [ "$stage" = installer ]; then
+    # Build the same bundle `dist` verifies, then exercise what users run:
+    # install.ps1 from an elevated task, the installed helper/device/doctor, and
+    # uninstall.ps1. The install uses the default Program Files path.
+    vm_log "building the Windows release bundle for the installer check"
+    ssh_guest 'Remove-Item C:\libretab-dist, C:\libretab-bundle -Recurse -Force -ErrorAction SilentlyContinue; exit 0'
+    ssh_guest 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\libretab-host\scripts\windows\dist.ps1 -SkipDriverBuild -NoFfmpeg -DriverProject C:\libretab-driver\LibreTabIdd.vcxproj -OutDir C:\libretab-dist' || vm_die "dist.ps1 failed"
+    ssh_guest 'powershell -NoProfile -Command "Expand-Archive -LiteralPath (Get-ChildItem C:\libretab-dist -Filter *.zip | Select-Object -First 1 -ExpandProperty FullName) -DestinationPath C:\libretab-bundle -Force"' || vm_die "could not extract the bundle"
+
+    install_wrapper=$(mktemp)
+    uninstall_wrapper=$(mktemp)
+    trap 'rm -f "$install_wrapper" "$uninstall_wrapper"' EXIT
+    cat >"$install_wrapper" <<'POWERSHELL'
+$root = (Get-ChildItem C:\libretab-bundle -Directory | Select-Object -First 1).FullName
+$out = Join-Path $env:TEMP 'libretab-install.out'
+Remove-Item $out -ErrorAction SilentlyContinue
+try {
+    & (Join-Path $root 'install.ps1') -TrustTestCertificate *> $out
+} catch {
+    $_ | Out-String | Add-Content $out
+    exit 1
+}
+exit 0
+POWERSHELL
+    cat >"$uninstall_wrapper" <<'POWERSHELL'
+$root = (Get-ChildItem C:\libretab-bundle -Directory | Select-Object -First 1).FullName
+$out = Join-Path $env:TEMP 'libretab-uninstall.out'
+Remove-Item $out -ErrorAction SilentlyContinue
+try {
+    & (Join-Path $root 'uninstall.ps1') *> $out
+} catch {
+    $_ | Out-String | Add-Content $out
+    exit 1
+}
+exit 0
+POWERSHELL
+    scp -q "${SSH_OPTS[@]}" "$install_wrapper" "$VM_USER@$VM_IP:C:/libretab-install-run.ps1"
+    scp -q "${SSH_OPTS[@]}" "$uninstall_wrapper" "$VM_USER@$VM_IP:C:/libretab-uninstall-run.ps1"
+
+    vm_log "running the bundle's install.ps1 from an elevated task"
+    ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabInstaller" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-install-run.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabInstaller" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabInstaller"'
+    result=$(wait_scheduled_task LibreTabInstaller)
+    ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-install.out") -ErrorAction SilentlyContinue' || true
+    if [ "$result" != "0" ]; then
+        vm_die "the bundle's install.ps1 failed (task exit $result)"
+    fi
+
+    if ! ssh_guest 'foreach ($name in @("libretabd.exe", "libretab.exe", "libretab-gui.exe", "libretab-display-host.exe")) { if (-not (Test-Path (Join-Path "C:\Program Files\LibreTab" $name))) { Write-Host "missing $name"; exit 1 } }; exit 0'; then
+        vm_die "install.ps1 did not copy every binary into Program Files"
+    fi
+
+    # The helper creates the software device, so require both before probing.
+    installed=0
+    for _ in $(seq 1 30); do
+        if ssh_guest 'if ((Get-Process -Name "libretab-display-host" -ErrorAction SilentlyContinue) -and (Get-PnpDevice -InstanceId "SWD\LibreTab\LibreTabIdd" -PresentOnly -ErrorAction SilentlyContinue)) { exit 0 } else { exit 1 }'; then
+            installed=1
+            break
+        fi
+        sleep 2
+    done
+    if [ "$installed" -ne 1 ]; then
+        ssh_guest 'Get-ScheduledTaskInfo -TaskName "LibreTabDisplayHost" | Format-List LastTaskResult,LastRunTime; Get-Content (Join-Path $env:TEMP "libretab-install.out") -ErrorAction SilentlyContinue' || true
+        vm_die "the installed helper did not create the virtual display within 60 s"
+    fi
+
+    if ! ssh_guest '$action = (Get-ScheduledTask -TaskName "LibreTabDisplayHost").Actions | Select-Object -First 1; if ($action.Execute -like "*\LibreTab\libretab-display-host.exe") { exit 0 } else { Write-Host $action.Execute; exit 1 }'; then
+        vm_die "the installed helper logon task does not run the installed executable"
+    fi
+
+    doctor_output=$(ssh_guest '& "C:\Program Files\LibreTab\libretab.exe" doctor 2>&1; exit $LASTEXITCODE' 2>&1) || true
+    printf '%s\n' "$doctor_output"
+    case "$doctor_output" in
+        *"ok   display helper"*) ;;
+        *) vm_die "the installed CLI's doctor did not report the display helper" ;;
+    esac
+
+    vm_log "running the bundle's uninstall.ps1 from an elevated task"
+    ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabInstaller" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-uninstall-run.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabInstaller" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabInstaller"'
+    result=$(wait_scheduled_task LibreTabInstaller)
+    ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-uninstall.out") -ErrorAction SilentlyContinue' || true
+    if [ "$result" != "0" ]; then
+        vm_die "the bundle's uninstall.ps1 failed (task exit $result)"
+    fi
+
+    if ! ssh_guest 'if ((Test-Path "C:\Program Files\LibreTab") -or (Get-ScheduledTask -TaskName "LibreTabDisplayHost" -ErrorAction SilentlyContinue) -or (Get-PnpDevice -InstanceId "SWD\LibreTab\LibreTabIdd" -PresentOnly -ErrorAction SilentlyContinue)) { exit 1 } else { exit 0 }'; then
+        vm_die "uninstall.ps1 left the install directory, helper task or display device behind"
+    fi
+    if ! ssh_guest 'if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq "CN=LibreTab IddCx Test" }) { exit 1 } else { exit 0 }'; then
+        vm_die "uninstall.ps1 left the test certificate trusted"
+    fi
+
+    ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabInstaller" -Confirm:$false -ErrorAction SilentlyContinue; Remove-Item C:\libretab-bundle -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item C:\libretab-install-run.ps1, C:\libretab-uninstall-run.ps1 -Force -ErrorAction SilentlyContinue; exit 0'
+    vm_log "the bundle installed to Program Files, started its helper and passed doctor, and uninstall removed it"
     exit 0
 fi
 

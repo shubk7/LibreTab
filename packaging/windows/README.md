@@ -65,8 +65,7 @@ the window hides it, and Quit in the tray exits.
 
 ## Limitations
 
-This is an M3 development bundle. The driver is test-signed, the Windows
-daemon side of the display path is still being completed, and the encoder
+This is an M3 development bundle. The driver is test-signed and the encoder
 requires FFmpeg support in the build. A signed driver and a real installer
 (MSI or Inno Setup) come later; see `docs/ROADMAP.md`.
 
