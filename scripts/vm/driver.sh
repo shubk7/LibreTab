@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and check the Windows IddCx driver in the persistent dev VM.
 #
-# Usage: driver.sh <vm> [build|install|check]
+# Usage: driver.sh <vm> [build|install|check|acl|frames]
 #
 # build   copies driver/windows and the Rust workspace into the guest, then
 #         compiles the driver and the SoftwareDevice host with the toolchain
@@ -11,6 +11,8 @@
 # check   runs scripts/windows/check-display.ps1 in the console session and
 #         fails unless the virtual display offers and accepts 2000x1200@60
 # acl     proves the control interface rejects a non-elevated caller
+# frames  animates the console desktop and asserts the frame ring delivers
+#         frames to the Rust host (size, rate and changing content)
 #
 # The dev overlay keeps the toolchain between runs; the base image is never
 # modified.
@@ -22,10 +24,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 vm=${1:-}
 stage=${2:-build}
-[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check]"
+[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames]"
+# acl and frames only need the installed device and the built host.
 case "$stage" in
-    build | install | check | acl) ;;
-    *) vm_die "unknown stage '$stage' (expected build, install, check or acl)" ;;
+    build | install | check | acl | frames) ;;
+    *) vm_die "unknown stage '$stage' (expected build, install, check, acl or frames)" ;;
 esac
 
 load_env
@@ -52,7 +55,7 @@ scp -q -r "${SSH_OPTS[@]}" "$repo_root/crates" "$VM_USER@$VM_IP:C:/libretab-host
 scp -q "${SSH_OPTS[@]}" "$repo_root/Cargo.toml" "$repo_root/Cargo.lock" \
     "$repo_root/rust-toolchain.toml" "$VM_USER@$VM_IP:C:/libretab-host/"
 
-for script in build-driver install-driver start-device-host check-display; do
+for script in build-driver install-driver start-device-host check-display animate-desktop; do
     scp -q "${SSH_OPTS[@]}" "$repo_root/scripts/windows/$script.ps1" \
         "$VM_USER@$VM_IP:C:/libretab-$script.ps1"
 done
@@ -171,6 +174,82 @@ EOF
         *) vm_die "the limited-token update failed for an unexpected reason (task exit $result)" ;;
     esac
     vm_log "control interface correctly rejected the limited token"
+    exit 0
+fi
+
+if [ "$stage" = frames ]; then
+    # The console session animates a window so the OS keeps presenting, while
+    # the capture client runs over SSH. Both only need the control interface
+    # and the shared section, which the SSH session can open because it runs
+    # elevated (the section DACL allows SYSTEM and Administrators).
+    #
+    # The stage then switches the display to another mode and captures again:
+    # a new surface size makes the driver re-create the ring with a new
+    # generation, so this proves delivery survives a mid-session mode change.
+    vm_log "animating the desktop in the console session"
+    ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabAnimate" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-animate-desktop.ps1 -Seconds 60"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName "LibreTabAnimate" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabAnimate"'
+    sleep 3
+
+    capture_seconds=${LIBRETAB_CAPTURE_SECONDS:-5}
+
+    # Capture for a few seconds and fail unless frames arrived at the expected
+    # size and their content changed (a static picture would not).
+    capture_frames() {
+        local expected=$1
+        local output frames distinct geometry
+        vm_log "capturing $capture_seconds s of frames at $expected"
+        output=$(ssh_guest "C:\\libretab-host\\target\\release\\examples\\swdevice.exe --capture $capture_seconds")
+        printf '%s\n' "$output"
+        geometry=$(printf '%s\n' "$output" | sed -n 's/^ring generation=[0-9]* \([0-9]*x[0-9]*\) refresh=.*/\1/p' | head -1)
+        frames=$(printf '%s\n' "$output" | sed -n 's/.*captured \([0-9]*\) frames.*/\1/p')
+        distinct=$(printf '%s\n' "$output" | sed -n 's/.*with \([0-9]*\) distinct samples.*/\1/p')
+        if [ "$geometry" != "$expected" ]; then
+            vm_die "the frame ring reported ${geometry:-no geometry}, expected $expected"
+        fi
+        if [ -z "$frames" ] || [ "$frames" -lt 20 ]; then
+            vm_die "the frame ring delivered too few frames (${frames:-none}); is the desktop animated?"
+        fi
+        if [ -z "$distinct" ] || [ "$distinct" -lt 2 ]; then
+            vm_die "the captured frames never changed"
+        fi
+    }
+
+    capture_frames 2000x1200
+
+    # Apply another mode from the console session. check-display.ps1 waits for
+    # the switch and verifies it, so a failure here is a display bug, not a
+    # frame-transport bug.
+    switch_mode() {
+        local target=$1 wrapper
+        wrapper=$(mktemp)
+        cat >"$wrapper" <<POWERSHELL
+& 'C:\\libretab-check-display.ps1' -ExpectedModes '${check_modes}' -TargetMode '$target' *> (Join-Path \$env:TEMP 'libretab-frames-mode.out')
+exit \$LASTEXITCODE
+POWERSHELL
+        scp -q "${SSH_OPTS[@]}" "$wrapper" "$VM_USER@$VM_IP:C:/libretab-frames-mode.ps1"
+        rm -f "$wrapper"
+        vm_log "switching the display to $target"
+        ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabFramesMode" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-frames-mode.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Highest; Register-ScheduledTask -TaskName "LibreTabFramesMode" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabFramesMode"'
+        local result
+        result=$(wait_scheduled_task LibreTabFramesMode)
+        if [ "$result" != "0" ]; then
+            ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-frames-mode.out") -ErrorAction SilentlyContinue' || true
+            vm_die "switching to $target failed (task exit $result)"
+        fi
+        # Give the driver one presented frame to recreate the ring and publish
+        # its new geometry before the capture attaches.
+        sleep 2
+    }
+
+    switch_mode 1920x1080@60
+    capture_frames 1920x1080
+
+    switch_mode 2000x1200@60
+
+    result=$(wait_scheduled_task LibreTabAnimate)
+    if [ "$result" != "0" ]; then
+        vm_die "the desktop animation task failed (task exit $result)"
+    fi
     exit 0
 fi
 
