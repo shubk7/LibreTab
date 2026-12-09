@@ -65,9 +65,18 @@ the window hides it, and Quit in the tray exits.
 
 ## Limitations
 
-This is an M3 development bundle. The driver is test-signed and the encoder
-requires FFmpeg support in the build. A signed driver and a real installer
-(MSI or Inno Setup) come later; see `docs/ROADMAP.md`.
+This is an M3 development bundle. The driver is test-signed. A signed driver
+and a real installer (MSI or Inno Setup) come later; see `docs/ROADMAP.md`.
+
+## FFmpeg in this bundle
+
+If `bin\` also contains `avcodec-*.dll` and the other FFmpeg DLLs, this bundle
+was built with the H.264 encoder. Those DLLs come from the FFmpeg build the
+packager used (FFmpeg is GPLv3, like LibreTab). Publishing such a bundle means
+redistributing FFmpeg, so the corresponding sources and build scripts must be
+offered alongside it; see https://ffmpeg.org/legal.html. Bundles built with
+`-NoFfmpeg` (the VM `dist` stage and other packaging-only builds) have no
+encoder and cannot stream.
 
 ## Uninstall
 

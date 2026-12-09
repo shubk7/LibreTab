@@ -73,16 +73,26 @@ fn next_value(
 }
 
 fn print_usage() {
-    println!(concat!(
-        "libretabd - LibreTab host daemon\n",
-        "\n",
-        "Usage: libretabd [OPTIONS]\n",
-        "\n",
-        "Options:\n",
-        "  --socket <PATH>     IPC socket path (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n",
-        "  --data-dir <PATH>   host key and peer store (default: $XDG_DATA_HOME/libretab)\n",
-        "  --adb <HOST:PORT>   ADB server address (default: $ADB_SERVER_SOCKET or 127.0.0.1:5037)\n",
-    ));
+    // Print the real defaults: Windows uses a named pipe and %LOCALAPPDATA%,
+    // so the XDG paths would send Windows users looking for the wrong thing.
+    let socket = libretab_core::default_socket_path();
+    let data_dir = libretab_core::default_data_dir()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_else(|err| format!("unavailable ({err})"));
+    println!(
+        concat!(
+            "libretabd - LibreTab host daemon\n",
+            "\n",
+            "Usage: libretabd [OPTIONS]\n",
+            "\n",
+            "Options:\n",
+            "  --socket <PATH>     IPC socket path (default: {})\n",
+            "  --data-dir <PATH>   host key and peer store (default: {})\n",
+            "  --adb <HOST:PORT>   ADB server address (default: $ADB_SERVER_SOCKET or 127.0.0.1:5037)\n",
+        ),
+        socket.display(),
+        data_dir
+    );
     if cfg!(windows) {
         println!(
             "  --display <KIND>    display backend: fake (default) or iddcx (through libretab-display-host)"

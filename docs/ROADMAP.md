@@ -42,7 +42,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [x] Slint dashboard: devices, pairing (6-digit code with Accept/Reject), live status (session, backends, pipeline counters, per-stage latency) and streaming settings (bitrate, keyframe interval, idle-frame duplication) in `libretab-gui`; settings are stored in `config.toml` and changed over IPC (ADR-0025, ADR-0028)
 - [x] Tray (StatusNotifierItem): `ksni` with an in-memory icon, menu showing the daemon state and Open dashboard / Disconnect / Quit; `--tray` starts hidden and closing the window hides it, while desktops without a watcher fall back to a visible window
 - [x] `libretab doctor`: standalone, read-only checks (Wayland session and compositor, evdi module and node-add permission, libevdi, DRM nodes, data-directory permissions, daemon IPC, ADB), each failure naming the fix; non-zero exit on blocking problems
-- [~] Linux `.tar.gz` bundle (`just dist`): daemon, CLI, dashboard, systemd user unit, desktop entry and icon, install/uninstall scripts; smoke-tested and uploaded as a CI artifact; `v*` tags build it in the release workflow and attach it to a GitHub release. Still to come: the Windows `.zip` (M3)
+- [~] Linux `.tar.gz` bundle (`just dist`): daemon, CLI, dashboard, systemd user unit, desktop entry and icon, install/uninstall scripts; smoke-tested and uploaded as a CI artifact; `v*` tags build it in the release workflow and attach it to a GitHub release, which also carries the Windows `.zip` (M3)
 
 ## M3: Windows display parity
 
@@ -51,9 +51,10 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 - [x] Windows privileged display helper (`libretab-display-host`): owns the software device and frame ring, applies modes and hands the unprivileged daemon duplicated section/event handles over a local pipe (ADR-0034; S9 verified the handle transfer, the VM `helper` stage exercises it end to end)
 - [x] Windows daemon + dashboard + tray (daemon, named-pipe IPC, the Slint dashboard and the notification-area tray build and run in the VM; `just vm-driver win11 gui` checks the window and the tray icon)
 - [x] `libretab doctor` on Windows: probes the display helper's pipe and frame ring instead of reporting the Linux-only evdi and DRM checks, and names the fix when the helper is missing
+- [x] Windows encoder: `libretab-encode`'s FFmpeg backend builds against the n9.1 shared build with libclang, all 26 encoder tests pass in the VM and CI, and `dist.ps1` ships the FFmpeg DLLs so the installed daemon starts
 - [~] Driver install/uninstall flow (test signing for now): test-sign + stage + the production Rust `SwDeviceCreate` host work in the dev VM via `just vm-driver`; `just vm-driver win11 installer` runs the bundle's own `install.ps1`/`uninstall.ps1` and verifies the installed files, driver device, helper task and doctor, while a signed user-facing installer is still missing
 - [~] VM suite for driver install, mode enumeration, access control, the unprivileged path, daemon IPC, the dashboard and packaging: `just vm-driver win11 check` (default and live-update lists), `acl`, `helper` (limited client, elevated helper, live re-attach, doctor), `ipc` (named-pipe status/duplicate-bind/shutdown), `gui` (window and tray), `dist` (bundle contents) and `installer` (bundle install/uninstall) pass; they are not wired into CI yet
-- [~] Windows `.zip` bundle with driver install/uninstall scripts (`just dist-windows` builds and verifies it in the VM, and CI builds the driver and bundle on `windows-latest` as a packaging check without FFmpeg; the driver is test-signed, and an encoder-enabled zip is not attached to releases yet)
+- [~] Windows `.zip` bundle with driver install/uninstall scripts (`just dist-windows`; CI builds the driver, encoder and bundle on `windows-2022` and the release workflow attaches the zip; the driver is test-signed, and a signed driver/installer is still missing)
 
 ## M4: Input
 

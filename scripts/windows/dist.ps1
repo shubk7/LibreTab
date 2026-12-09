@@ -90,6 +90,25 @@ foreach ($exe in @('libretabd.exe', 'libretab.exe', 'libretab-gui.exe', 'libreta
     Copy-Item $source (Join-Path $stage "bin\$exe")
 }
 
+if (-not $NoFfmpeg) {
+    # The encoder links FFmpeg dynamically (ffmpeg-sys-next finds the headers
+    # and import libraries through FFMPEG_DIR). The target machine has no
+    # FFmpeg on PATH, so the bundle must carry the runtime DLLs next to the
+    # executables or libretabd will not even start.
+    $ffmpegBin = if ($env:FFMPEG_DIR) { Join-Path $env:FFMPEG_DIR 'bin' } else { $null }
+    if (-not $ffmpegBin -or -not (Test-Path $ffmpegBin)) {
+        throw 'the encoder is enabled but FFMPEG_DIR does not point at an FFmpeg build with a bin\ directory. Set FFMPEG_DIR (include\, lib\, bin\) or pass -NoFfmpeg for a packaging-only build'
+    }
+    $dlls = @(Get-ChildItem (Join-Path $ffmpegBin '*.dll') -ErrorAction SilentlyContinue)
+    if ($dlls.Count -eq 0) {
+        throw "no FFmpeg DLLs in $ffmpegBin; a bundle with the encoder must ship them"
+    }
+    foreach ($dll in $dlls) {
+        Copy-Item $dll.FullName (Join-Path $stage "bin\$($dll.Name)")
+    }
+    Write-Step "bundling $($dlls.Count) FFmpeg runtime DLLs from $ffmpegBin"
+}
+
 foreach ($file in @('LibreTabIdd.dll', 'LibreTabIdd.inf', 'LibreTabIdd.cat')) {
     $source = Join-Path $driverPackage $file
     if (-not (Test-Path $source)) { throw "missing driver file $source" }
@@ -140,6 +159,9 @@ try {
         if ($entries -notcontains $path) {
             throw "$path is missing from $archive (entries: $($entries -join ', '))"
         }
+    }
+    if (-not $NoFfmpeg -and -not ($entries | Where-Object { $_ -like 'bin/avcodec-*.dll' })) {
+        throw 'the bundle was built with the encoder but has no FFmpeg avcodec DLL in bin\'
     }
 } finally {
     $zip.Dispose()

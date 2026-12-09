@@ -257,8 +257,27 @@ Whoever hits a missing or wrong step adds or fixes the recipe/script in the same
 
 - Linux: `.tar.gz` bundle, built by `just dist` (`scripts/dist.sh`) and attached to every CI run. It contains the daemon, the CLI, the dashboard, a systemd user unit, a desktop entry with its icon, and `install.sh`/`uninstall.sh`; the udev rules join with the input milestone.
 - `v*` tags run `.github/workflows/release.yml`, which rebuilds the bundle, refuses a tag that disagrees with the workspace version, and attaches the archive to the GitHub release (`gh release create`, notes generated from commits). Test the job without publishing by running `gh workflow run release.yml` on `main`: it builds and uploads the workflow artifact and skips the release steps.
-- Windows: `.zip` bundle from `just dist-windows` (`scripts/windows/dist.ps1`), built and checked in the Windows VM (`just vm-driver win11 dist`); `just vm-driver win11 installer` runs the bundle's own `install.ps1` and `uninstall.ps1` and verifies the installed helper, device and doctor. It contains the daemon, CLI, dashboard, privileged helper, the test-signed driver package and certificate, `install.ps1`, `uninstall.ps1` and a README. CI's `Windows (IddCx driver and bundle)` job builds the driver and the bundle on `windows-latest` (toolchain from `scripts/windows/ci-toolchain.ps1`) and uploads a `libretab-windows-packaging-check` artifact; that artifact has **no encoder** (`-NoFfmpeg`), so it is a packaging check, not a user download. Release bundles are built on a machine with FFmpeg and are not attached to releases yet.
+- Windows: `.zip` bundle from `just dist-windows` (`scripts/windows/dist.ps1`), built and checked in the Windows VM (`just vm-driver win11 dist`); `just vm-driver win11 installer` runs the bundle's own `install.ps1` and `uninstall.ps1` and verifies the installed helper, device and doctor. It contains the daemon, CLI, dashboard, privileged helper, the test-signed driver package and certificate, `install.ps1`, `uninstall.ps1` and a README. CI's `Windows (IddCx driver and bundle)` job builds the driver, the encoder and the bundle on `windows-2022` (`ci-toolchain.ps1` for the WDK, `ci-ffmpeg.ps1` for FFmpeg and libclang) and runs the FFmpeg encoder tests; the release workflow attaches the `.zip` next to the Linux `.tar.gz` for `v*` tags. The driver is still test-signed.
 - Later: AUR, `.deb`, `.rpm`, and a Windows installer (see ROADMAP.md).
+
+### Windows encoder toolchain
+
+`libretabd` links FFmpeg dynamically on Windows. To build the encoder (and so a
+bundle that can actually stream) you need:
+
+- FFmpeg **n9.1** shared (headers, MSVC import libraries, DLLs) from
+  BtbN/FFmpeg-Builds, unpacked somewhere with `include\`, `lib\`, `bin\`.
+  `FFMPEG_DIR` points at it. Do not use the `master` package: it already has
+  codec IDs that `ffmpeg-next` 9.1 does not cover (`AV_CODEC_ID_PCM_PAMF`).
+- libclang for bindgen (`LIBCLANG_PATH`, e.g. `C:\Program Files\LLVM\bin`).
+- `dist.ps1` then copies the FFmpeg DLLs from `FFMPEG_DIR\bin` into the bundle,
+  because a target machine has no FFmpeg on `PATH`. Without `FFMPEG_DIR` an
+  encoder-enabled `dist.ps1` run stops with an explanation; `-NoFfmpeg` is the
+  packaging-only escape hatch (used by the VM `dist` stage).
+
+`scripts/windows/ci-ffmpeg.ps1` does all of this on a clean runner, and also
+works locally. Publishing a bundle with those DLLs redistributes FFmpeg, so
+offer the corresponding sources too (see `packaging/windows/README.md`).
 - Creating a tag or release is a maintainer decision.
 - Release 1.0 happens when milestone M6 is complete.
 

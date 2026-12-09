@@ -76,7 +76,8 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-055 | fixed | ipc | Windows 11 | Both named-pipe servers read `GetLastError` after `LocalFree`, so a failed `CreateNamedPipe` could report the wrong error and miss "already running" | this commit |
 | B-056 | fixed | cli | Windows 11 | `libretab doctor` ran the Linux-only evdi and DRM checks on Windows, reporting two blocking failures on a correct install instead of checking the IddCx helper | `5a9f6cd` |
 | B-057 | fixed | packaging | Windows 11 | The bundle's `install.ps1` treated pnputil's 259 "package already staged, nothing changed" as a failure, so reinstalling over an existing package aborted before registering the helper | `5a9f6cd` |
-| B-058 | fixed | ci | windows-latest | The Windows CI job looked for the driver toolset in VS 2022's `v170` directory, but `windows-latest` now installs VS 18, where the WDK 26100 extension does not register it | this commit |
+| B-058 | fixed | ci | windows-latest | The Windows CI job looked for the driver toolset in VS 2022's `v170` directory, but `windows-latest` now installs VS 18, where the WDK 26100 extension does not register it | `8b59999` |
+| B-059 | fixed | cli | Windows 11 | `libretabd --help` printed the Linux XDG socket and data-directory defaults on Windows | this commit |
 
 ## Entries
 

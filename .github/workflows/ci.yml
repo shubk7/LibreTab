@@ -131,18 +131,25 @@ jobs:
         shell: pwsh
         run: scripts/windows/ci-toolchain.ps1
 
-      # This builds the real driver and every host binary and verifies the
-      # .zip contents. It is a packaging check, not a user bundle: CI has no
-      # FFmpeg development headers, so the encoder is off (-NoFfmpeg) and the
-      # artifact is deliberately named as a check. A release bundle is built
-      # on a machine with FFmpeg (see docs/DEVELOPMENT.md).
+      - name: Install FFmpeg and libclang (encoder backend)
+        shell: pwsh
+        run: scripts/windows/ci-ffmpeg.ps1
+
+      # The same encoder tests as on Linux, now against the Windows FFmpeg
+      # build; FFMPEG_DIR and the DLL directory come from ci-ffmpeg.ps1.
+      - name: Encoder tests (FFmpeg backend)
+        shell: pwsh
+        run: cargo test -p libretab-encode --features ffmpeg
+
+      # Builds the real driver and every host binary with the encoder, then
+      # verifies the .zip contents, including the FFmpeg runtime DLLs.
       - name: Build the driver and the bundle
         shell: pwsh
-        run: scripts/windows/dist.ps1 -NoFfmpeg -OutDir dist
+        run: scripts/windows/dist.ps1 -OutDir dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: libretab-windows-packaging-check
+          name: libretab-windows-bundle
           path: dist/*.zip
           if-no-files-found: error
 
