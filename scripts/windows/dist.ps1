@@ -107,6 +107,25 @@ if (-not $NoFfmpeg) {
         Copy-Item $dll.FullName (Join-Path $stage "bin\$($dll.Name)")
     }
     Write-Step "bundling $($dlls.Count) FFmpeg runtime DLLs from $ffmpegBin"
+
+    # Shipping the DLLs redistributes FFmpeg, so carry its licence and a
+    # pointer to the corresponding sources in the archive itself.
+    $ffmpegLicense = Join-Path $env:FFMPEG_DIR 'LICENSE.txt'
+    if (Test-Path $ffmpegLicense) {
+        Copy-Item $ffmpegLicense (Join-Path $stage 'FFMPEG-LICENSE.txt')
+    }
+    @'
+This bundle's av*.dll and sw*.dll files are FFmpeg, built from the package in
+FFMPEG_DIR when the bundle was produced. FFmpeg is GPLv3, like LibreTab.
+
+FFmpeg: https://ffmpeg.org/ and https://ffmpeg.org/download.html
+
+The CI-built bundle uses the BtbN/FFmpeg-Builds n9.1 shared package:
+https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip
+That package and the project's build scripts identify the exact binaries and
+the corresponding FFmpeg source revision. Offer the same sources when you
+publish a bundle built from a different FFmpeg package.
+'@ | Set-Content -Path (Join-Path $stage 'FFMPEG-SOURCE.txt') -Encoding utf8
 }
 
 foreach ($file in @('LibreTabIdd.dll', 'LibreTabIdd.inf', 'LibreTabIdd.cat')) {

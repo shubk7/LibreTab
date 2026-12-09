@@ -26,7 +26,7 @@ Keep the corpus out of git (`fuzz/corpus/` is ignored); commit only the targets 
 | 3 | Real hardware: latency, hardware encoders, pen/touch feel, thermal/power | Dev laptop + Tab S6 Lite | manual + `just bench` |
 
 ### Tier 1: simulated tablet
-`libretab-simclient` speaks the protocol like the Android app. It performs pairing and reconnect, advertises a configurable mode list, decodes (software) and validates frames, checks timestamps, and injects synthetic touch/pen events. It makes the full host pipeline testable in CI without Android.
+`libretab-simclient` speaks the protocol like the Android app. It performs pairing and reconnect, advertises a configurable mode list, decodes (software) and validates frames, and checks timestamps. Synthetic touch/pen injection is M4 work and needs the input messages that the protocol does not have yet. It makes the full host pipeline testable in CI without Android.
 
 What to cover: pairing success/mismatch/timeout, reconnect and fallback, key revocation, mode list to EDID, back-pressure and frame dropping, channel priority (input is not starved by a keyframe), malformed frames, version mismatch.
 
@@ -162,8 +162,8 @@ On every push to `main` and every PR (GitHub Actions; check results with `gh run
 - `cargo fmt --check`, `cargo clippy -D warnings`, `cargo nextest`, `cargo deny check`, `cargo audit`
 - ktlint, detekt, Android unit tests, Android lint
 - Tier 1 simulated tablet suite
-- Build the Linux bundle (`scripts/dist.sh`), extract it, and run `bin/libretab --help` plus `install.sh --help` from inside it; the Windows bundle is checked by `just vm-driver win11 dist`
-- Build the Windows driver in CI (build only; installing it needs a VM)
+- Build the Linux bundle (`scripts/dist.sh`), extract it, and run `bin/libretab --help` plus `install.sh --help` from inside it
+- `windows-2022`: the WDK toolchain (`ci-toolchain.ps1`), the IddCx driver build, the FFmpeg encoder tests (`ci-ffmpeg.ps1`) and the Windows `.zip` with the encoder and its DLLs; installing the driver and exercising the monitor still needs a VM (`just vm-driver win11 ...`)
 - Fuzz targets built (and run briefly) for the framing parser
 
 Scheduled (self-hosted runner on the dev machine, optional): Tier 2 VM suites and Tier 3 benchmarks.

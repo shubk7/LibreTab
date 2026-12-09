@@ -89,6 +89,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 
 ## Later / ideas
 
+- Slim the Windows FFmpeg: the full BtbN shared build makes the `.zip` ~86 MB (avcodec alone is 122 MB unpacked with every decoder); an encoder-only build (libx264 plus the hardware backends, no decoders/demuxers) would shrink the bundle and its install time
 - Direct NVENC/VAAPI encoders where FFmpeg limits control
 - HEVC and AV1 support
 - Compositor-native Linux display backends
