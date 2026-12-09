@@ -25,37 +25,6 @@ static constexpr GUID kMonitorContainerId = {
     0x6f1f4b1e, 0x9a2c, 0x4a59, {0x8b, 0x3d, 0x2e, 0x61, 0x74, 0x0c, 0x55, 0x90}
 };
 
-namespace {
-
-// SRW locks are appropriate here: the mode list is read on every mode query,
-// while host updates and monitor arrival are infrequent. These wrappers make
-// every early return release the lock.
-class SharedLock {
-public:
-    explicit SharedLock(SRWLOCK* lock) : lock_(lock) { AcquireSRWLockShared(lock_); }
-    ~SharedLock() { ReleaseSRWLockShared(lock_); }
-
-    SharedLock(const SharedLock&) = delete;
-    SharedLock& operator=(const SharedLock&) = delete;
-
-private:
-    SRWLOCK* lock_;
-};
-
-class ExclusiveLock {
-public:
-    explicit ExclusiveLock(SRWLOCK* lock) : lock_(lock) { AcquireSRWLockExclusive(lock_); }
-    ~ExclusiveLock() { ReleaseSRWLockExclusive(lock_); }
-
-    ExclusiveLock(const ExclusiveLock&) = delete;
-    ExclusiveLock& operator=(const ExclusiveLock&) = delete;
-
-private:
-    SRWLOCK* lock_;
-};
-
-} // namespace
-
 // Copy the monitor-mode form of the list into the caller's buffer.
 //
 // IddCx first calls with a zero capacity to learn the count, then again with a
@@ -211,8 +180,11 @@ static NTSTATUS EvtMonitorAssignSwapChain(
     delete context->swap_chain;
     context->swap_chain = nullptr;
 
-    SwapChainProcessor* processor =
-        SwapChainProcessor::Start(in->hSwapChain, in->RenderAdapterLuid, in->hNextSurfaceAvailable);
+    SwapChainProcessor* processor = SwapChainProcessor::Start(
+        in->hSwapChain,
+        in->RenderAdapterLuid,
+        in->hNextSurfaceAvailable,
+        context->device_context);
     if (processor == nullptr) {
         // IddCx bugchecks the driver if this callback returns an error code
         // other than ABANDON. Telling it to abandon the chain is the only
@@ -450,15 +422,30 @@ static NTSTATUS EvtAdapterInitFinished(
     return STATUS_SUCCESS;
 }
 
-// Mode changes are informational for now: there is no physical link to
-// program. The handler exists so the OS gets a definite success and so the
-// active mode can be tracked here when frame delivery needs it.
+// There is no physical link to program, but the active refresh rate is part
+// of the frame header the host receives, so record it here. A path can be
+// inactive (monitor off); only an active path with a real rate updates it.
 static NTSTATUS EvtAdapterCommitModes(
     IDDCX_ADAPTER adapter,
     const IDARG_IN_COMMITMODES* in)
 {
-    UNREFERENCED_PARAMETER(adapter);
-    UNREFERENCED_PARAMETER(in);
+    if (in->PathCount == 0 || in->pPaths == nullptr) {
+        return STATUS_SUCCESS;
+    }
+
+    DeviceContext* context = DeviceGetContext(AdapterGetContext(adapter)->device);
+    const DISPLAYCONFIG_RATIONAL rate = in->pPaths[0].TargetVideoSignalInfo.vSyncFreq;
+    if (rate.Denominator == 0) {
+        return STATUS_SUCCESS;
+    }
+    const UINT64 refresh_mhz =
+        static_cast<UINT64>(rate.Numerator) * 1000 / rate.Denominator;
+    if (refresh_mhz < 1000 || refresh_mhz > 1'000'000) {
+        return STATUS_SUCCESS;
+    }
+
+    ExclusiveLock lock(&context->lock);
+    context->refresh_mhz = static_cast<UINT32>(refresh_mhz);
     return STATUS_SUCCESS;
 }
 
@@ -536,6 +523,34 @@ static VOID EvtDeviceIoControl(
 {
     UNREFERENCED_PARAMETER(output_buffer_length);
     UNREFERENCED_PARAMETER(input_buffer_length);
+
+    if (io_control_code == LIBRETAB_IDD_IOCTL_GET_FRAME_INFO) {
+        UINT32* version = nullptr;
+        NTSTATUS status = WdfRequestRetrieveInputBuffer(
+            request, sizeof(*version), reinterpret_cast<void**>(&version), nullptr);
+        if (!NT_SUCCESS(status)) {
+            WdfRequestComplete(request, status);
+            return;
+        }
+        if (*version != LIBRETAB_IDD_FRAME_ABI_VERSION) {
+            WdfRequestComplete(request, STATUS_REVISION_MISMATCH);
+            return;
+        }
+
+        LibreTabFrameInfo* output = nullptr;
+        status = WdfRequestRetrieveOutputBuffer(
+            request, sizeof(*output), reinterpret_cast<void**>(&output), nullptr);
+        if (!NT_SUCCESS(status)) {
+            WdfRequestComplete(request, status);
+            return;
+        }
+        {
+            SharedLock lock(&DeviceGetContext(device)->lock);
+            *output = DeviceGetContext(device)->frame_info;
+        }
+        WdfRequestCompleteWithInformation(request, STATUS_SUCCESS, sizeof(*output));
+        return;
+    }
 
     if (io_control_code != LIBRETAB_IDD_IOCTL_SET_MODES) {
         WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);

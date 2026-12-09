@@ -1,9 +1,7 @@
 #include "SwapChainProcessor.h"
 
-#include <d3d11.h>
 #include <dxgi1_4.h>
 #include <new>
-#include <wrl/client.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -21,6 +19,7 @@ bool CreateRenderDevice(
     LUID render_adapter,
     HANDLE terminate_event,
     ComPtr<ID3D11Device>* device,
+    ComPtr<ID3D11DeviceContext>* context,
     ComPtr<IDXGIDevice>* dxgi_device)
 {
     for (int attempt = 0; attempt < kDeviceCreateAttempts; ++attempt) {
@@ -42,7 +41,7 @@ bool CreateRenderDevice(
         }
 
         ComPtr<ID3D11Device> created;
-        ComPtr<ID3D11DeviceContext> context;
+        ComPtr<ID3D11DeviceContext> created_context;
         if (SUCCEEDED(D3D11CreateDevice(
                 adapter.Get(),
                 D3D_DRIVER_TYPE_UNKNOWN,
@@ -53,11 +52,12 @@ bool CreateRenderDevice(
                 D3D11_SDK_VERSION,
                 &created,
                 nullptr,
-                &context))) {
+                &created_context))) {
             if (FAILED(created.As(dxgi_device))) {
                 return false;
             }
             *device = created;
+            *context = created_context;
             return true;
         }
     }
@@ -69,10 +69,11 @@ bool CreateRenderDevice(
 SwapChainProcessor* SwapChainProcessor::Start(
     IDDCX_SWAPCHAIN swap_chain,
     LUID render_adapter,
-    HANDLE next_surface_event)
+    HANDLE next_surface_event,
+    DeviceContext* device)
 {
-    SwapChainProcessor* processor =
-        new (std::nothrow) SwapChainProcessor(swap_chain, render_adapter, next_surface_event);
+    SwapChainProcessor* processor = new (std::nothrow)
+        SwapChainProcessor(swap_chain, render_adapter, next_surface_event, device);
     if (processor == nullptr) {
         return nullptr;
     }
@@ -86,10 +87,12 @@ SwapChainProcessor* SwapChainProcessor::Start(
 SwapChainProcessor::SwapChainProcessor(
     IDDCX_SWAPCHAIN swap_chain,
     LUID render_adapter,
-    HANDLE next_surface_event)
+    HANDLE next_surface_event,
+    DeviceContext* device)
     : swap_chain_(swap_chain),
       render_adapter_(render_adapter),
-      next_surface_event_(next_surface_event)
+      next_surface_event_(next_surface_event),
+      device_(device)
 {
     terminate_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (terminate_event_ != nullptr) {
@@ -111,6 +114,11 @@ SwapChainProcessor::~SwapChainProcessor()
     if (terminate_event_ != nullptr) {
         CloseHandle(terminate_event_);
     }
+
+    // The ring is gone with this processor; tell a late control client so it
+    // stops using a mapping that no longer receives frames.
+    sink_.Reset();
+    SyncFrameInfo();
 }
 
 DWORD WINAPI SwapChainProcessor::ThreadEntry(LPVOID self)
@@ -121,9 +129,9 @@ DWORD WINAPI SwapChainProcessor::ThreadEntry(LPVOID self)
 
 void SwapChainProcessor::Run()
 {
-    ComPtr<ID3D11Device> device;
     ComPtr<IDXGIDevice> dxgi_device;
-    if (!CreateRenderDevice(render_adapter_, terminate_event_, &device, &dxgi_device)) {
+    if (!CreateRenderDevice(
+            render_adapter_, terminate_event_, &render_device, &immediate_context, &dxgi_device)) {
         // Nothing to do without a device; the monitor stays black and IddCx
         // will abandon the swap chain if it ever presents a frame.
         return;
@@ -153,10 +161,12 @@ void SwapChainProcessor::Run()
         }
 
         // The frame is ours until the next ReleaseAndAcquireBuffer, so the
-        // surface must not be released here. Forwarding the pixels to the
-        // daemon (copy into a shared texture) belongs at this point; until
-        // that exists they are dropped.
-        (void)frame;
+        // surface must not be released here. The OS also presents the same
+        // frame again (with an unchanged PresentationFrameNumber) a few times
+        // when the desktop is idle; publishing those would deliver identical
+        // pictures, so skip them and let the host's idle duplication
+        // (ADR-0028) keep the stream cadence.
+        PublishFrame(frame.MetaData);
 
         // Must be called before the next acquire, and within 10 seconds of
         // hNextSurfaceAvailable being signalled.
@@ -164,6 +174,106 @@ void SwapChainProcessor::Run()
             break;
         }
     }
+}
+
+void SwapChainProcessor::PublishFrame(const IDDCX_METADATA& metadata)
+{
+    CopyFrame(metadata);
+    // The sink may have been re-created or closed while copying (size change,
+    // allocation failure). Always republish the generation so a control client
+    // never waits on a ring that no longer receives frames.
+    SyncFrameInfo();
+}
+
+void SwapChainProcessor::CopyFrame(const IDDCX_METADATA& metadata)
+{
+    // Idle desktops are re-presented with the same frame number and no dirty
+    // regions. Those pixels are identical to the last frame, so the copy and
+    // the wake-up would be wasted; the host repeats the last frame itself.
+    if (has_presentation_frame_ &&
+        metadata.PresentationFrameNumber == last_presentation_frame_ &&
+        metadata.DirtyRectCount == 0 && metadata.MoveRegionCount == 0) {
+        return;
+    }
+    // Protected content must not be copied with a normal device; the monitor
+    // shows it through the OS, but the tablet gets nothing (documented
+    // limitation, like evdi on Linux).
+    if (metadata.HwProtectedSurface || metadata.pSurface == nullptr) {
+        return;
+    }
+
+    ComPtr<ID3D11Texture2D> surface;
+    if (FAILED(metadata.pSurface->QueryInterface(IID_PPV_ARGS(&surface)))) {
+        return;
+    }
+    D3D11_TEXTURE2D_DESC description = {};
+    surface->GetDesc(&description);
+    // IddCx documents the surface as A8R8G8B8; refuse anything else rather
+    // than hand the host pixels in an unknown byte order.
+    if (description.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+        description.Width == 0 || description.Height == 0) {
+        return;
+    }
+    if (!EnsureStaging(description)) {
+        return;
+    }
+
+    immediate_context->CopyResource(staging.Get(), surface.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(immediate_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        return;
+    }
+    UINT32 refresh_mhz = 60'000;
+    {
+        SharedLock lock(&device_->lock);
+        refresh_mhz = device_->refresh_mhz;
+    }
+    last_presentation_frame_ = metadata.PresentationFrameNumber;
+    has_presentation_frame_ = true;
+    sink_.Publish(
+        static_cast<const BYTE*>(mapped.pData),
+        mapped.RowPitch,
+        description.Width,
+        description.Height,
+        refresh_mhz,
+        metadata.PresentDisplayQPCTime);
+    immediate_context->Unmap(staging.Get(), 0);
+}
+
+bool SwapChainProcessor::EnsureStaging(const D3D11_TEXTURE2D_DESC& surface)
+{
+    if (staging && description_width_ == surface.Width && description_height_ == surface.Height) {
+        return true;
+    }
+
+    D3D11_TEXTURE2D_DESC description = surface;
+    description.Usage = D3D11_USAGE_STAGING;
+    description.BindFlags = 0;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    description.MiscFlags = 0;
+    description.ArraySize = 1;
+    description.MipLevels = 1;
+
+    staging.Reset();
+    if (FAILED(render_device->CreateTexture2D(&description, nullptr, staging.GetAddressOf()))) {
+        description_width_ = 0;
+        description_height_ = 0;
+        return false;
+    }
+    description_width_ = surface.Width;
+    description_height_ = surface.Height;
+    return true;
+}
+
+void SwapChainProcessor::SyncFrameInfo()
+{
+    const LibreTabFrameInfo info = sink_.Info();
+    if (info.generation == published_generation_) {
+        return;
+    }
+    published_generation_ = info.generation;
+    ExclusiveLock lock(&device_->lock);
+    device_->frame_info = info;
 }
 
 bool SwapChainProcessor::WaitForNextSurface()

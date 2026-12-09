@@ -22,6 +22,33 @@
 // match the INF and the max mode count below.
 constexpr UINT kMaxMonitors = 1;
 
+// SRW locks are appropriate here: the mode list is read on every mode query,
+// while host updates and monitor arrival are infrequent. These wrappers make
+// every early return release the lock.
+class SharedLock {
+public:
+    explicit SharedLock(SRWLOCK* lock) : lock_(lock) { AcquireSRWLockShared(lock_); }
+    ~SharedLock() { ReleaseSRWLockShared(lock_); }
+
+    SharedLock(const SharedLock&) = delete;
+    SharedLock& operator=(const SharedLock&) = delete;
+
+private:
+    SRWLOCK* lock_;
+};
+
+class ExclusiveLock {
+public:
+    explicit ExclusiveLock(SRWLOCK* lock) : lock_(lock) { AcquireSRWLockExclusive(lock_); }
+    ~ExclusiveLock() { ReleaseSRWLockExclusive(lock_); }
+
+    ExclusiveLock(const ExclusiveLock&) = delete;
+    ExclusiveLock& operator=(const ExclusiveLock&) = delete;
+
+private:
+    SRWLOCK* lock_;
+};
+
 // Per-device state.
 //
 // `caps` and `version` must stay alive for the lifetime of the adapter because
@@ -52,6 +79,12 @@ struct DeviceContext {
     UINT monitor_description_generation = 0;
     IDDCX_MONITOR monitor = nullptr;
     WDFWORKITEM refresh_work = nullptr;
+    // Published to the host over LIBRETAB_IDD_IOCTL_GET_FRAME_INFO. Zero when
+    // no swap chain is assigned; updated by the swap-chain worker.
+    LibreTabFrameInfo frame_info{};
+    // Active refresh rate from the last committed path, in millihertz. The
+    // frame header carries it so the host can report the right mode.
+    UINT32 refresh_mhz = 60'000;
     bool update_pending = false;
     // WDF may run a second callback for the same work item while the first is
     // still executing, so the worker claims this flag before touching IddCx.
