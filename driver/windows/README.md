@@ -174,3 +174,14 @@ into this tree (ADR-0031).
 `InfVerif` logs `Unable to load DLL 'x86\InfVerif.dll'` because WDK 26100 ships
 only the x64/arm64 verifier. The step is non-fatal and MSBuild still exits 0
 (B-041).
+
+## Known install noise
+
+`C:\Windows\INF\setupapi.dev.log` logs
+`Using WDF schema version 2.23 when section requires version 2.25. Section = [LibreTabIdd_Install.NT.Wdf]`.
+That is setupapi's schema choice for the section, not the UMDF library the
+driver binds to: the installed
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\LibreTabIdd`
+has `WdfMajorVersion=2`, `WdfMinorVersion=25` (from `UmdfLibraryVersion=2.25.0`),
+the DLL is hardlinked into `%SystemRoot%\System32\drivers\UMDF` and the device
+is `OK`. The line is a warning (`!`), not an error (B-042).

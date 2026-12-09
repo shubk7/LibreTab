@@ -60,7 +60,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-037 | fixed | testing (VM) | Windows 11 | The toolchain looked for `um\IddCx.h`, but the WDK installs it under `um\iddcx\<version>\`, so a successful WDK install was reported as missing | this commit |
 | B-040 | fixed | driver | Windows 11 | `Driver.h` included `iddcx.h` before the WDF headers, so the first build failed on undefined Windows types inside `iddcx.h` | this commit |
 | B-041 | wontfix | build | Windows 11 | WDK 26100's InfVerif task looks for `x86\InfVerif.dll`, which the kit does not ship, so every build logs a verification exception | n/a (upstream kit) |
-| B-042 | open | driver | Windows 11 | Installing the driver logs `Using WDF schema version 2.23 when section requires version 2.25` | — |
+| B-042 | wontfix | driver | Windows 11 | Setupapi logs a WDF schema notice for the `.NT.Wdf` section; the UMDF 2.25 library version is still registered and the device is `OK` | n/a (Windows setupapi notice) |
 | B-043 | fixed | driver | Windows 11 | `EvtDeviceD0Entry` never stored the adapter handle, so a second D0 entry would create a duplicate adapter | this commit |
 | B-044 | fixed | testing (VM) | Windows 11 | A second driver install failed with pnputil exit 3010 because the bound UMDF DLL cannot be replaced while loaded and old `oemN` packages pile up | this commit |
 | B-045 | fixed | driver | Windows 11 | The IddCx stall watchdog terminated the driver host every ~10 s because `AssignSwapChain` accepted the swap chain but never acquired a frame | this commit |
@@ -74,8 +74,8 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-053 | fixed | testing (VM) | Windows 11 | The frame harness captured one frame because the animation script threw before showing its window, leaving the virtual display static | this commit |
 | B-054 | fixed | build | Windows 11 | The VM helper stage had no `libretab-display-host.exe` because `cargo build --example` builds only examples of the named package, not its binaries | this commit |
 | B-055 | fixed | ipc | Windows 11 | Both named-pipe servers read `GetLastError` after `LocalFree`, so a failed `CreateNamedPipe` could report the wrong error and miss "already running" | this commit |
-| B-056 | fixed | cli | Windows 11 | `libretab doctor` ran the Linux-only evdi and DRM checks on Windows, reporting two blocking failures on a correct install instead of checking the IddCx helper | this commit |
-| B-057 | fixed | packaging | Windows 11 | The bundle's `install.ps1` treated pnputil's 259 "package already staged, nothing changed" as a failure, so reinstalling over an existing package aborted before registering the helper | this commit |
+| B-056 | fixed | cli | Windows 11 | `libretab doctor` ran the Linux-only evdi and DRM checks on Windows, reporting two blocking failures on a correct install instead of checking the IddCx helper | `5a9f6cd` |
+| B-057 | fixed | packaging | Windows 11 | The bundle's `install.ps1` treated pnputil's 259 "package already staged, nothing changed" as a failure, so reinstalling over an existing package aborted before registering the helper | `5a9f6cd` |
 
 ## Entries
 
@@ -250,17 +250,16 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Regression test: none yet; it needs a D0/reboot cycle in the VM (the driver currently never power-downs during the check).
 - Notes: valid immediately even though `EvtIddCxAdapterInitFinished` runs later.
 
-### B-042: The installed driver reports a WDF schema mismatch
-- Status: open
-- Area: driver
-- Platform: Windows 11 26100 guest
+### B-042: Setup logs a WDF schema notice for the UMDF section
+- Status: wontfix (a Windows setupapi notice, not a driver defect)
+- Area: driver / packaging
+- Platform: Windows 11 guest (build 26300)
 - Found: 2026-12-07, first install of the production driver (`just vm-driver win11 install`).
-- Symptom: setup logs `Using WDF schema version 2.23 when section requires version 2.25`. The driver still binds and the monitor appears.
-- Evidence: install output in the dev VM; the INF's `UmdfLibraryVersion` is stamped from `$UMDFVERSION$` (2.25) and the vcxproj sets `UMDF_VERSION_MINOR=25`.
-- Root cause: not yet established. Candidates: the WDK build links the driver entry against an older WDF schema than the INF declares, or the guest's WDF framework version does not match the kit.
-- Fix: —
-- Regression test: none yet. `just vm-driver win11 install` reproduces it.
-- Notes: must be resolved before any real install. A schema mismatch can mean the framework refuses to load the driver on a machine without the exact UMDF version. Investigate together with the `SwDeviceCreate` host step.
+- Symptom: `C:\Windows\INF\setupapi.dev.log` logs `! inf: Using WDF schema version 2.23 when section requires version 2.25. Section = [LibreTabIdd_Install.NT.Wdf]` while the package is configured. The driver still binds and the monitor appears.
+- Investigation (2026-12-09): read the log around the message. Setup continues normally: `WUDFRd` is updated, `LibreTabIdd.dll` is hardlinked into `%SystemRoot%\System32\drivers\UMDF`, the `WUDF\Services\LibreTabIdd` keys are written and the section ends with `Exit status: SUCCESS`. After a fresh `just vm-driver win11 install`, `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\LibreTabIdd` has `WdfMajorVersion=2`, `WdfMinorVersion=25`, `ImagePath=...\UMDF\LibreTabIdd.dll` and `WdfExtensions=IddCx0102`, and `Get-PnpDevice` reports `OK` for `SWD\LibreTab\LibreTabIdd`.
+- Root cause: the 2.23 in the message is the schema setupapi selects for the `.NT.Wdf` section, not the UMDF library the driver is bound to. The driver's own `UmdfLibraryVersion=2.25.0` is what lands in the registry and what the framework uses. No INF directive changes setupapi's selection; the INF follows the documented UMDF pattern (`Include=WUDFRD.inf` plus a `.Wdf` section).
+- Fix: none. The line is a warning (`!`), not an error (`!!!`), so the INF keeps `UmdfLibraryVersion=2.25.0`. Documented as known install noise in `driver/windows/README.md`.
+- Regression test: `just vm-driver win11 install` installs and binds the device (`OK`), and the `helper` stage proves frames still arrive through it. Reopen if a future Windows build turns the notice into a load failure.
 
 ### B-041: InfVerif looks for an x86 verifier the WDK does not ship
 - Status: wontfix
