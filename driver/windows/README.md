@@ -88,6 +88,7 @@ just vm-driver win11 acl      # a limited token must be denied control access
 just vm-driver win11 frames   # animate the desktop, assert frames and a live mode switch
 just vm-driver win11 helper   # unprivileged client through the elevated helper, incl. re-attach
 just vm-driver win11 ipc      # libretabd named-pipe status, duplicate bind and shutdown
+just vm-driver win11 gui      # build and launch the Slint dashboard against the daemon
 ```
 
 To exercise a live mode change, pass the same list to the control client and
@@ -137,7 +138,9 @@ re-attach is exercised. The helper's log is `C:\libretab-helper.log`.
 `ipc` checks the daemon side of the same M3 work: it builds `libretabd` and
 `libretab` without FFmpeg, starts the daemon from a limited console-session
 task and talks to it over `\\.\pipe\LibreTabDaemon` from the SSH session. It
-asserts `status`, rejects a second daemon and shuts the first one down.
+asserts `status`, rejects a second daemon and shuts the first one down. `gui`
+builds `libretab-gui`, starts it in the console session against the fake
+daemon and fails unless the process stays alive with a `LibreTab` window.
 
 `SwDeviceCreate` requires administrator access, and the display probe needs
 the interactive console session; SSH lands in session 0, which has no displays.

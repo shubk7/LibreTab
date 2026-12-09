@@ -49,6 +49,9 @@ slint = { version = "1.19", default-features = false, features = [
     "std",
     "backend-winit",
     "renderer-femtovg",
+    # Windows defaults to the software renderer (VMs and RDP often have no
+    # OpenGL 2.0 driver); this also gives a CPU fallback on Linux.
+    "renderer-software",
     "compat-1-2",
     "accessibility",
 ] }

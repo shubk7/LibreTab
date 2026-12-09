@@ -4,9 +4,9 @@
 //! UI never blocks on a socket, and it polls `Status`/`ListDevices` once a
 //! second while the window is open. All rows are rebuilt from those replies;
 //! nothing is cached across a daemon restart.
-
-#[cfg(not(unix))]
-compile_error!("libretab-gui currently targets Linux; the Windows dashboard comes with M3");
+//!
+//! The tray lives in [`tray`]: StatusNotifierItem on Linux, and no tray on
+//! Windows yet, where the dashboard is a normal window.
 
 mod model;
 mod tray;
@@ -38,6 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
 
+    #[cfg(windows)]
+    select_software_renderer()?;
+
     let ui = AppWindow::new()?;
     ui.set_socket_path(args.socket.display().to_string().into());
     ui.set_state_text("connecting to libretabd…".into());
@@ -50,6 +53,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--tray` starts hidden so the dashboard can be autostarted with the
     // session. Without a tray icon there would be no way to open it, so fall
     // back to showing the window.
+    #[cfg(not(unix))]
+    if args.tray {
+        eprintln!("libretab-gui: --tray is not implemented on Windows yet; showing the window");
+    }
     let start_hidden = args.tray && tray.is_some();
     if start_hidden {
         // Closing the dashboard then hides it; only Quit in the tray exits.
@@ -76,6 +83,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = tx.send(Command::Quit);
     let _ = worker.join();
     Ok(())
+}
+
+/// Use the software renderer on Windows unless the user picked one.
+///
+/// Windows VMs and RDP sessions frequently have no OpenGL 2.0 driver, and the
+/// FemtoVG renderer then fails before a window appears. The dashboard repaints
+/// only about once a second, so the CPU renderer is the safer default;
+/// `SLINT_BACKEND=winit-femtovg` opts back into the GPU path.
+#[cfg(windows)]
+fn select_software_renderer() -> Result<(), slint::PlatformError> {
+    if std::env::var_os("SLINT_BACKEND").is_some() {
+        return Ok(());
+    }
+    slint::BackendSelector::new()
+        .backend_name("winit".to_owned())
+        .renderer_name("software".to_owned())
+        .select()
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -115,12 +139,22 @@ struct Args {
 }
 
 fn print_usage() {
+    let socket = if cfg!(windows) {
+        r"\\.\pipe\LibreTabDaemon"
+    } else {
+        "$XDG_RUNTIME_DIR/libretab/daemon.sock"
+    };
+    let tray = if cfg!(windows) {
+        "start hidden in the system tray (not available on Windows yet)"
+    } else {
+        "start hidden in the system tray (open it from there)"
+    };
     println!(
         "libretab-gui - LibreTab dashboard\n\n\
          Usage: libretab-gui [--socket <PATH>] [--tray]\n\n\
          Options:\n  \
-         --socket <PATH>  daemon IPC socket (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n  \
-         --tray           start hidden in the system tray (open it from there)\n\n\
+         --socket <PATH>  daemon IPC socket (default: {socket})\n  \
+         --tray           {tray}\n\n\
          The dashboard polls the daemon once a second; start `libretabd` first."
     );
 }
@@ -176,6 +210,9 @@ fn wire_callbacks(ui: &AppWindow, tx: &Sender<Command>) {
 pub(crate) enum Command {
     Refresh,
     /// Show (or raise) the dashboard window; sent by the tray.
+    ///
+    /// Windows has no tray yet, so nothing sends it there.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Show,
     Pair(String),
     Connect(String),
@@ -224,7 +261,7 @@ fn run_worker(
     socket: PathBuf,
     rx: Receiver<Command>,
     ui: slint::Weak<AppWindow>,
-    tray: Option<ksni::blocking::Handle<tray::Tray>>,
+    tray: Option<tray::Handle>,
     tray_status: Arc<Mutex<tray::Status>>,
 ) {
     let mut challenge: Option<PairChallenge> = None;
@@ -437,7 +474,7 @@ fn offline(
 fn update_tray(
     snapshot: &Snapshot,
     status: &Arc<Mutex<tray::Status>>,
-    tray: Option<&ksni::blocking::Handle<tray::Tray>>,
+    tray: Option<&tray::Handle>,
 ) {
     let text = match &snapshot.status {
         Some(status) => model::tray_text(status),
@@ -452,9 +489,9 @@ fn update_tray(
         status.streaming = streaming;
     }
     if let Some(tray) = tray {
-        // The closure mutates nothing: the shared state above is what the menu
-        // reads. Calling update is what makes KDE re-read `menu()`.
-        let _ = tray.update(|_| {});
+        // The shared state above is what the menu reads; refreshing is what
+        // makes the tray re-read it.
+        tray.refresh();
     }
 }
 

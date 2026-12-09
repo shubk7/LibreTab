@@ -13,9 +13,12 @@ name = "libretab-gui"
 path = "src/main.rs"
 
 [dependencies]
-ksni.workspace = true
 libretab-core.workspace = true
 slint.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# StatusNotifierItem tray (Linux desktop only; Windows has no tray yet).
+ksni.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

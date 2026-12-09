@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and check the Windows IddCx driver in the persistent dev VM.
 #
-# Usage: driver.sh <vm> [build|install|check|acl|frames|helper]
+# Usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui]
 #
 # build   copies driver/windows and the Rust workspace into the guest, then
 #         compiles the driver and the SoftwareDevice host with the toolchain
@@ -17,6 +17,8 @@
 #         client through it; asserts frames arrive and survive a mode change
 # ipc     starts libretabd in the console session and checks the Windows
 #         named-pipe IPC from a second session (status, duplicate bind, shutdown)
+# gui     builds the Slint dashboard, starts it in the console session against
+#         libretabd and fails unless it creates its window and stays alive
 #
 # The dev overlay keeps the toolchain between runs; the base image is never
 # modified.
@@ -28,11 +30,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 vm=${1:-}
 stage=${2:-build}
-[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc]"
+[ -n "$vm" ] || vm_die "usage: driver.sh <vm> [build|install|check|acl|frames|helper|ipc|gui]"
 # acl, frames and helper only need the installed device and the built host.
 case "$stage" in
-    build | install | check | acl | frames | helper | ipc) ;;
-    *) vm_die "unknown stage '$stage' (expected build, install, check, acl, frames, helper or ipc)" ;;
+    build | install | check | acl | frames | helper | ipc | gui) ;;
+    *) vm_die "unknown stage '$stage' (expected build, install, check, acl, frames, helper, ipc or gui)" ;;
 esac
 
 load_env
@@ -414,41 +416,57 @@ POWERSHELL
     exit 0
 fi
 
-if [ "$stage" = ipc ]; then
-    # The Windows daemon IPC is a same-user named pipe. Run libretabd in the
-    # console session and talk to it from this SSH session (session 0): the
-    # pipe DACL must admit the same user across sessions, and a second daemon
-    # must fail instead of competing for the name.
-    vm_log "building libretabd and libretab for the IPC check"
-    # A daemon left from an earlier run holds libretabd.exe; cargo cannot
-    # replace a running binary on Windows.
-    ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDaemon" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "libretabd" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName "LibreTabDaemon" -Confirm:$false -ErrorAction SilentlyContinue; exit 0'
-    ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-daemon -p libretab-cli --no-default-features; if ($LASTEXITCODE -ne 0) { throw "daemon/CLI build failed (exit $LASTEXITCODE)" }'
-
-    daemon_wrapper=$(mktemp)
-    trap 'rm -f "$daemon_wrapper"' EXIT
-    cat >"$daemon_wrapper" <<'POWERSHELL'
+# Start libretabd with the fake backend from a limited console-session task.
+# The log and data directory live under the user's TEMP because a limited
+# token cannot write to the root of C:. `$1` is a local temp file used to ship
+# the wrapper script to the guest.
+start_fake_daemon() {
+    local wrapper=$1
+    cat >"$wrapper" <<'POWERSHELL'
 $out = Join-Path $env:TEMP 'libretab-daemon.log'
 Remove-Item $out -ErrorAction SilentlyContinue
 $env:LIBRETAB_DATA_DIR = Join-Path $env:TEMP 'libretab-daemon-data'
 & 'C:\libretab-host\target\release\libretabd.exe' --display fake *> $out
 exit $LASTEXITCODE
 POWERSHELL
-    scp -q "${SSH_OPTS[@]}" "$daemon_wrapper" "$VM_USER@$VM_IP:C:/libretab-daemon-run.ps1"
-
-    vm_log "starting libretabd in the console session"
+    scp -q "${SSH_OPTS[@]}" "$wrapper" "$VM_USER@$VM_IP:C:/libretab-daemon-run.ps1"
     ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDaemon" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "libretabd" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $env:TEMP "libretab-daemon-data") -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; Unregister-ScheduledTask -TaskName "LibreTabDaemon" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-daemon-run.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName "LibreTabDaemon" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabDaemon"'
+}
 
-    status_output=
-    status_ok=0
+# Stop a daemon left by an earlier run. Cargo cannot replace a running .exe on
+# Windows, so this also runs before a build.
+stop_daemon() {
+    ssh_guest 'Get-ScheduledTask -TaskName "LibreTabDaemon" -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue; Get-Process -Name "libretabd" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName "LibreTabDaemon" -Confirm:$false -ErrorAction SilentlyContinue; exit 0'
+}
+
+# Poll `libretab status` until the named pipe answers, printing the status.
+wait_daemon_ready() {
+    local out
     for _ in $(seq 1 30); do
-        if status_output=$(ssh_guest '& "C:\libretab-host\target\release\libretab.exe" status 2>&1; exit $LASTEXITCODE' 2>&1); then
-            status_ok=1
-            break
+        if out=$(ssh_guest '& "C:\libretab-host\target\release\libretab.exe" status 2>&1; exit $LASTEXITCODE' 2>&1); then
+            printf '%s\n' "$out"
+            return 0
         fi
         sleep 1
     done
-    if [ "$status_ok" -ne 1 ]; then
+    return 1
+}
+
+if [ "$stage" = ipc ]; then
+    # The Windows daemon IPC is a same-user named pipe. Run libretabd in the
+    # console session and talk to it from this SSH session (session 0): the
+    # pipe DACL must admit the same user across sessions, and a second daemon
+    # must fail instead of competing for the name.
+    vm_log "building libretabd and libretab for the IPC check"
+    stop_daemon
+    ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-daemon -p libretab-cli --no-default-features; if ($LASTEXITCODE -ne 0) { throw "daemon/CLI build failed (exit $LASTEXITCODE)" }'
+
+    daemon_wrapper=$(mktemp)
+    trap 'rm -f "$daemon_wrapper"' EXIT
+    vm_log "starting libretabd in the console session"
+    start_fake_daemon "$daemon_wrapper"
+
+    if ! status_output=$(wait_daemon_ready); then
         ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-daemon.log") -ErrorAction SilentlyContinue' || true
         vm_die "the CLI could not reach libretabd over the named pipe"
     fi
@@ -475,6 +493,71 @@ POWERSHELL
     fi
     ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-daemon.log") -ErrorAction SilentlyContinue' || true
     vm_log "the named-pipe IPC round-trip, duplicate-bind and shutdown checks passed"
+    exit 0
+fi
+
+if [ "$stage" = gui ]; then
+    # The dashboard is a Slint window. Start it from a limited console-session
+    # task (the SSH session has no desktop) against a running daemon, and fail
+    # unless Slint creates its window and keeps the process alive.
+    vm_log "building libretabd, libretab and the dashboard for the GUI check"
+    stop_daemon
+    ssh_guest '$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"; Set-Location C:\libretab-host; cargo build --release -p libretab-daemon -p libretab-cli -p libretab-gui --no-default-features; if ($LASTEXITCODE -ne 0) { throw "daemon/CLI/GUI build failed (exit $LASTEXITCODE)" }'
+
+    daemon_wrapper=$(mktemp)
+    gui_wrapper=$(mktemp)
+    trap 'rm -f "$daemon_wrapper" "$gui_wrapper"' EXIT
+    vm_log "starting libretabd in the console session"
+    start_fake_daemon "$daemon_wrapper"
+    if ! wait_daemon_ready >/dev/null; then
+        ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-daemon.log") -ErrorAction SilentlyContinue' || true
+        vm_die "the CLI could not reach libretabd over the named pipe"
+    fi
+
+    cat >"$gui_wrapper" <<'POWERSHELL'
+$exe = 'C:\libretab-host\target\release\libretab-gui.exe'
+$out = Join-Path $env:TEMP 'libretab-gui-check.out'
+$log = Join-Path $env:TEMP 'libretab-gui.log'
+Remove-Item $out, $log -ErrorAction SilentlyContinue
+$proc = Start-Process -FilePath $exe -RedirectStandardError $log -PassThru
+$title = ''
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 500
+    $proc.Refresh()
+    if ($proc.HasExited) { break }
+    $title = $proc.MainWindowTitle
+    if ($title) { break }
+}
+$exited = $proc.HasExited
+"pid=$($proc.Id) title=$title exited=$exited fail=$($title -notlike 'LibreTab*' -or $exited)" |
+    Set-Content $out
+if (-not $exited) { Stop-Process -Id $proc.Id -Force }
+if ($title -like 'LibreTab*' -and -not $exited) { exit 0 } else { exit 1 }
+POWERSHELL
+    scp -q "${SSH_OPTS[@]}" "$gui_wrapper" "$VM_USER@$VM_IP:C:/libretab-gui-run.ps1"
+
+    vm_log "starting the dashboard in the console session"
+    ssh_guest 'Unregister-ScheduledTask -TaskName "LibreTabGui" -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\libretab-gui-run.ps1"; $p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName "LibreTabGui" -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName "LibreTabGui"'
+    result=$(wait_scheduled_task LibreTabGui)
+    gui_output=$(ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-gui-check.out") -ErrorAction SilentlyContinue' 2>&1 || true)
+    printf '%s\n' "$gui_output"
+    if [ "$result" != "0" ]; then
+        ssh_guest 'Get-ScheduledTask -TaskName "LibreTabGui" | Format-List State; Get-ScheduledTaskInfo -TaskName "LibreTabGui" | Format-List LastTaskResult; Get-Content (Join-Path $env:TEMP "libretab-gui.log") -ErrorAction SilentlyContinue' || true
+        vm_die "the dashboard did not show its window (task exit $result)"
+    fi
+    case "$gui_output" in
+        *"title=LibreTab"*"exited=False"*) ;;
+        *) vm_die "the dashboard window title was not reported as LibreTab" ;;
+    esac
+
+    vm_log "shutting libretabd down through the pipe"
+    ssh_guest '& "C:\libretab-host\target\release\libretab.exe" shutdown'
+    result=$(wait_scheduled_task LibreTabDaemon)
+    if [ "$result" != "0" ]; then
+        ssh_guest 'Get-Content (Join-Path $env:TEMP "libretab-daemon.log") -ErrorAction SilentlyContinue' || true
+        vm_die "libretabd did not exit cleanly after shutdown (task exit $result)"
+    fi
+    vm_log "the dashboard built, connected and rendered its window over the Windows IPC"
     exit 0
 fi
 

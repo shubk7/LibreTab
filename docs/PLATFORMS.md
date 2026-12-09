@@ -65,7 +65,8 @@ Per-OS implementation notes. Items marked **(verify)** need a spike before being
 - Both are later-stage work; features 1 and 2 come first.
 
 ### Tray and UI
-- Same Slint dashboard. Tray via the Windows notification area API (`tray-icon` or similar).
+- Same Slint dashboard, built and launched by `just vm-driver win11 gui` in the VM. It connects to `libretabd` over the named pipe and is a normal window until a Windows tray exists (the Linux StatusNotifierItem tray is `ksni`, which is Unix-only). Windows defaults to Slint's software renderer because VMs and RDP sessions often lack an OpenGL 2.0 driver; `SLINT_BACKEND=winit-femtovg` selects the GPU renderer.
+- A tray needs the Windows notification area API (`tray-icon` or similar) and must share the Slint/winit event loop. `--tray` currently falls back to showing the window with a warning.
 
 ### Packaging and shipping
 - **Now: a `.zip` bundle** produced by `just dist` (PowerShell script under `scripts/windows/`) and attached to GitHub releases. Contents: `libretabd.exe`, `libretab.exe`, `libretab-gui.exe`, `libretab-display-host.exe`, the driver package files, `install-driver.ps1` / `uninstall-driver.ps1` (they require test-signing mode for now and explain that clearly), a registration script for the helper's per-user logon task, and a short README.
