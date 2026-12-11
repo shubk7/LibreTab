@@ -43,6 +43,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .map_err(|_| format!("invalid ADB server address {value:?}"))?;
                 config.adb = AdbClient::new(address);
             }
+            Some("--no-wifi") => {
+                config.wifi = false;
+            }
             Some("--display") => {
                 let value = next_value(&mut args, "--display")?;
                 let value = value.to_string_lossy();
@@ -89,6 +92,7 @@ fn print_usage() {
             "  --socket <PATH>     IPC socket path (default: {})\n",
             "  --data-dir <PATH>   host key and peer store (default: {})\n",
             "  --adb <HOST:PORT>   ADB server address (default: $ADB_SERVER_SOCKET or 127.0.0.1:5037)\n",
+            "  --no-wifi           do not browse the LAN for Wi-Fi tablets\n",
         ),
         socket.display(),
         data_dir

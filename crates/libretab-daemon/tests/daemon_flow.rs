@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libretab_core::{
-    AdbClient, ConnectionState, IpcClient, IpcRequest, IpcResponse, Session, Settings,
+    AdbClient, ConnectionState, DeviceTarget, IpcClient, IpcRequest, IpcResponse, Session, Settings,
 };
 use libretab_daemon::{DaemonConfig, DisplayKind};
 use libretab_proto::framing::Channel;
@@ -174,6 +174,8 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
         data_dir: data_dir.clone(),
         socket_path: socket_path.clone(),
         adb: AdbClient::new(adb_address),
+        // Wi-Fi discovery is exercised separately; keep this test off the LAN.
+        wifi: false,
         display: DisplayKind::Fake,
     };
     let daemon = thread::spawn(move || libretab_daemon::run(config).expect("daemon run"));
@@ -273,17 +275,23 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
     );
 
     match call(&socket_path, IpcRequest::ListDevices) {
-        IpcResponse::Devices(devices) => {
+        IpcResponse::Devices { devices, warnings } => {
             assert_eq!(devices.len(), 1);
-            assert_eq!(devices[0].serial, SERIAL);
+            assert_eq!(devices[0].id, format!("adb:{SERIAL}"));
             assert_eq!(devices[0].state, "device");
             assert!(devices[0].paired_name.is_none());
+            assert!(warnings.is_empty(), "{warnings:?}");
         }
         other => panic!("unexpected devices response: {other:?}"),
     }
 
     // Pair: the daemon's code must match the tablet's.
-    let challenge = match call(&socket_path, IpcRequest::Pair { serial: None }) {
+    let challenge = match call(
+        &socket_path,
+        IpcRequest::Pair {
+            target: DeviceTarget::Adb { serial: None },
+        },
+    ) {
         IpcResponse::PairChallenge(challenge) => challenge,
         other => panic!("unexpected pair response: {other:?}"),
     };
@@ -359,7 +367,9 @@ fn daemon_pairs_streams_reconnects_and_unpairs() {
     match call(
         &socket_path,
         IpcRequest::Connect {
-            serial: Some(SERIAL.to_owned()),
+            target: DeviceTarget::Adb {
+                serial: Some(SERIAL.to_owned()),
+            },
         },
     ) {
         IpcResponse::Connected(info) => assert_eq!(info.peer_name, "Test Tab"),
@@ -398,4 +408,153 @@ fn assert_ok(response: IpcResponse) {
         IpcResponse::Ok { .. } => {}
         other => panic!("expected Ok, got {other:?}"),
     }
+}
+
+#[test]
+fn daemon_pairs_and_reconnects_over_wifi_tcp() {
+    let dir = temp_dir("wifi");
+    let data_dir = dir.join("data");
+    let socket_path = dir.join("daemon.sock");
+
+    let config = DaemonConfig {
+        data_dir: data_dir.clone(),
+        socket_path: socket_path.clone(),
+        // No usable ADB server: Wi-Fi must stand on its own. Device listing
+        // reports this as a warning rather than failing the request.
+        adb: AdbClient::new("127.0.0.1:1".parse().expect("literal address")),
+        // Dial a known address directly, so mDNS is not needed for this test.
+        wifi: false,
+        display: DisplayKind::Fake,
+    };
+    let daemon = thread::spawn(move || libretab_daemon::run(config).expect("daemon run"));
+
+    wait_for(
+        || socket_path.exists() && data_dir.join("host.key").exists(),
+        Duration::from_secs(10),
+        "daemon socket and host key",
+    );
+    let host_public = host_public_key(&data_dir.join("host.key"));
+
+    // An unreachable ADB server must not stop device listing on a Wi-Fi-only
+    // setup; it becomes a warning next to the (empty) ADB section.
+    match call(&socket_path, IpcRequest::ListDevices) {
+        IpcResponse::Devices { devices, warnings } => {
+            assert!(devices.is_empty(), "no ADB or discovered devices expected");
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].starts_with("adb:"), "{warnings:?}");
+        }
+        other => panic!("unexpected devices response: {other:?}"),
+    }
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the tablet listener");
+    let address = listener.local_addr().expect("tablet address");
+    let transport = format!("wifi:{address}");
+
+    let tablet = Arc::new(
+        SimTablet::with_modes("Wi-Fi Tab", vec![tablet_mode()]).expect("simulated tablet"),
+    );
+    let (sas_tx, sas_rx) = mpsc::channel();
+    let (proceed_tx, proceed_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+
+    let tablet_for_thread = Arc::clone(&tablet);
+    let tablet_thread = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("pairing connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("pairing timeout");
+        let pending = tablet_for_thread
+            .pair(Box::new(stream), libretab_core::Role::Responder)
+            .expect("tablet pair");
+        sas_tx
+            .send(pending.sas().as_string())
+            .expect("send tablet code");
+        proceed_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("user confirmed pairing");
+        run_tablet_session(pending.confirm(), &host_public, &ready_tx);
+
+        let (stream, _) = listener.accept().expect("reconnect connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("reconnect timeout");
+        let session = tablet_for_thread
+            .reconnect(Box::new(stream), libretab_core::Role::Responder, None)
+            .expect("tablet reconnect");
+        run_tablet_session(session, &host_public, &ready_tx);
+    });
+
+    let target = DeviceTarget::Wifi {
+        address: address.to_string(),
+    };
+    let challenge = match call(
+        &socket_path,
+        IpcRequest::Pair {
+            target: target.clone(),
+        },
+    ) {
+        IpcResponse::PairChallenge(challenge) => challenge,
+        other => panic!("unexpected pair response: {other:?}"),
+    };
+    let tablet_code = sas_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet pairing code");
+    assert_eq!(challenge.code, tablet_code);
+    assert_eq!(challenge.device_name, "Wi-Fi Tab");
+
+    let connected = match call(
+        &socket_path,
+        IpcRequest::ConfirmPair {
+            pairing_id: challenge.pairing_id,
+            accept: true,
+        },
+    ) {
+        IpcResponse::Connected(info) => info,
+        other => panic!("unexpected confirm response: {other:?}"),
+    };
+    assert_eq!(connected.transport, transport);
+    proceed_tx.send(()).expect("let tablet confirm");
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw pong and video over Wi-Fi");
+
+    // A Wi-Fi pairing stores the key but no ADB serial.
+    match call(&socket_path, IpcRequest::Status) {
+        IpcResponse::Status(status) => {
+            assert_eq!(status.paired_peers.len(), 1);
+            assert!(
+                status.paired_peers[0].adb_serial.is_none(),
+                "a DHCP address is not an ADB serial"
+            );
+        }
+        other => panic!("unexpected status response: {other:?}"),
+    }
+
+    assert_ok(call(&socket_path, IpcRequest::Disconnect));
+    wait_for(
+        || {
+            matches!(
+                call(&socket_path, IpcRequest::Status),
+                IpcResponse::Status(status) if status.state == ConnectionState::Idle
+            )
+        },
+        Duration::from_secs(10),
+        "idle after Wi-Fi disconnect",
+    );
+
+    // Discovery is off, so this exercises the "one stored peer" fallback: the
+    // address alone cannot name the key before the handshake.
+    match call(&socket_path, IpcRequest::Connect { target }) {
+        IpcResponse::Connected(info) => assert_eq!(info.transport, transport),
+        other => panic!("unexpected reconnect response: {other:?}"),
+    }
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw video after the Wi-Fi reconnect");
+    assert_ok(call(&socket_path, IpcRequest::Disconnect));
+
+    assert_ok(call(&socket_path, IpcRequest::Shutdown));
+    daemon.join().expect("daemon thread");
+    tablet_thread.join().expect("tablet thread");
+    let _ = std::fs::remove_dir_all(&dir);
 }

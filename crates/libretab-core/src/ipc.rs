@@ -29,8 +29,9 @@ use crate::settings::Settings;
 /// 3 = `DaemonStatus` gained `settings` and `SetSettings` was added,
 /// 4 = `PipelineSnapshot` gained `frames_skipped_cadence`,
 /// 5 = `PipelineSnapshot` gained `frames_duplicated` and `Settings` gained
-/// `duplicate_idle_frames`.
-pub const IPC_VERSION: u16 = 5;
+/// `duplicate_idle_frames`, 6 = Wi-Fi devices and `DeviceTarget` (the
+/// `ListDevices` response also carries non-fatal discovery warnings).
+pub const IPC_VERSION: u16 = 6;
 
 /// Maximum serialized size of a single IPC request or response (1 MiB).
 pub const MAX_IPC_MESSAGE: usize = 1024 * 1024;
@@ -124,12 +125,12 @@ struct IpcResponseEnvelope {
 pub enum IpcRequest {
     /// Query current daemon state, active session, stats, and paired peers.
     Status,
-    /// List tablets currently visible over ADB.
+    /// List tablets currently visible over ADB and Wi-Fi (mDNS).
     ListDevices,
-    /// Start Noise `XX` pairing with an ADB device (or sole connected device).
+    /// Start Noise `XX` pairing with a tablet.
     Pair {
-        /// Optional ADB serial to disambiguate when multiple tablets are plugged in.
-        serial: Option<String>,
+        /// How to reach the tablet.
+        target: DeviceTarget,
     },
     /// Confirm or reject the 6-digit comparison code from a pending [`IpcResponse::PairChallenge`].
     ConfirmPair {
@@ -140,8 +141,8 @@ pub enum IpcRequest {
     },
     /// Reconnect to an already-paired tablet via Noise `IK` and start streaming.
     Connect {
-        /// Optional ADB serial to select among multiple connected devices.
-        serial: Option<String>,
+        /// How to reach the tablet.
+        target: DeviceTarget,
     },
     /// End the active display session cleanly.
     Disconnect,
@@ -174,7 +175,12 @@ pub enum IpcResponse {
     /// encodes the box transparently, so the wire layout is unchanged.
     Status(Box<DaemonStatus>),
     /// Reply to [`IpcRequest::ListDevices`].
-    Devices(Vec<VisibleDevice>),
+    Devices {
+        /// ADB and Wi-Fi tablets currently visible.
+        devices: Vec<VisibleDevice>,
+        /// Non-fatal discovery problems (for example an unreachable ADB server).
+        warnings: Vec<String>,
+    },
     /// Reply to [`IpcRequest::Pair`]; caller must show `code` and reply with `ConfirmPair`.
     PairChallenge(PairChallenge),
     /// Active session started (after `ConfirmPair { accept: true }` or `Connect`).
@@ -217,16 +223,95 @@ pub struct PeerSummary {
     pub paired_at_unix_s: u64,
 }
 
-/// A tablet currently visible via ADB.
+/// How a tablet is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceTransport {
+    /// USB debugging through the local ADB server.
+    Adb,
+    /// TCP over the local network, discovered with mDNS (ADR-0035).
+    Wifi,
+}
+
+impl DeviceTransport {
+    /// Short name for logs and device rows.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Adb => "adb",
+            Self::Wifi => "wifi",
+        }
+    }
+}
+
+/// Which tablet [`IpcRequest::Pair`] and [`IpcRequest::Connect`] should use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceTarget {
+    /// ADB device: a serial, or the only ready device when `serial` is `None`.
+    Adb {
+        /// Device serial from [`VisibleDevice::id`].
+        serial: Option<String>,
+    },
+    /// Wi-Fi tablet at `host:port`, as shown by [`VisibleDevice::id`].
+    Wifi {
+        /// Numeric address and port; mDNS is only used to find the peer key.
+        address: String,
+    },
+}
+
+impl DeviceTarget {
+    /// Parse a selector from the CLI or dashboard.
+    ///
+    /// `adb:<serial>` and `wifi:<host:port>` are the forms
+    /// [`VisibleDevice::id`] returns. A bare value is treated as an ADB serial,
+    /// which keeps `--serial` and older habits working; `None` picks the only
+    /// ready ADB device.
+    #[must_use]
+    pub fn parse(selector: Option<&str>) -> Self {
+        let Some(selector) = selector.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Self::Adb { serial: None };
+        };
+        if let Some(serial) = selector.strip_prefix("adb:") {
+            return Self::Adb {
+                serial: Some(serial.to_owned()).filter(|serial| !serial.is_empty()),
+            };
+        }
+        if let Some(address) = selector.strip_prefix("wifi:") {
+            return Self::Wifi {
+                address: address.to_owned(),
+            };
+        }
+        Self::Adb {
+            serial: Some(selector.to_owned()),
+        }
+    }
+
+    /// Stable label for the session line and logs (`adb:SERIAL`, `wifi:ADDR`).
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Adb {
+                serial: Some(serial),
+            } => format!("adb:{serial}"),
+            Self::Adb { serial: None } => "adb:auto".to_owned(),
+            Self::Wifi { address } => format!("wifi:{address}"),
+        }
+    }
+}
+
+/// A tablet currently visible to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibleDevice {
-    /// ADB serial.
-    pub serial: String,
-    /// ADB device state (e.g. `"device"`, `"unauthorized"`, `"offline"`).
+    /// Stable selector to pass to [`IpcRequest::Pair`]/[`IpcRequest::Connect`].
+    ///
+    /// Always transport-prefixed: `adb:<serial>` or `wifi:<host:port>`.
+    pub id: String,
+    /// How the tablet is reachable.
+    pub transport: DeviceTransport,
+    /// Transport state (`"device"`, `"unauthorized"`, `"discovered"`, ...).
     pub state: String,
-    /// Device model if reported by ADB.
+    /// Model or advertised device name, when known.
     pub model: Option<String>,
-    /// Paired peer name if this serial matches a known device in `TrustStore`.
+    /// Paired peer name if this tablet matches a known device in `TrustStore`.
     pub paired_name: Option<String>,
     /// Paired peer fingerprint if known.
     pub paired_fingerprint: Option<String>,
@@ -608,13 +693,17 @@ mod tests {
                     Err(err) => panic!("read req: {err}"),
                 };
                 assert_eq!(req, IpcRequest::ListDevices);
-                conn.write_response(&IpcResponse::Devices(vec![VisibleDevice {
-                    serial: "ABC123".into(),
-                    state: "device".into(),
-                    model: Some("Tab_S6_Lite".into()),
-                    paired_name: None,
-                    paired_fingerprint: None,
-                }]))
+                conn.write_response(&IpcResponse::Devices {
+                    devices: vec![VisibleDevice {
+                        id: "adb:ABC123".into(),
+                        transport: DeviceTransport::Adb,
+                        state: "device".into(),
+                        model: Some("Tab_S6_Lite".into()),
+                        paired_name: None,
+                        paired_fingerprint: None,
+                    }],
+                    warnings: Vec::new(),
+                })
                 .expect("write resp");
                 break;
             }
@@ -623,9 +712,9 @@ mod tests {
         let mut client = IpcClient::connect(&sock).expect("connect");
         let resp = client.call(&IpcRequest::ListDevices).expect("call");
         match resp {
-            IpcResponse::Devices(devs) => {
-                assert_eq!(devs.len(), 1);
-                assert_eq!(devs[0].serial, "ABC123");
+            IpcResponse::Devices { devices, .. } => {
+                assert_eq!(devices.len(), 1);
+                assert_eq!(devices[0].id, "adb:ABC123");
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -668,5 +757,74 @@ mod tests {
 
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod back");
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    #[test]
+    fn parses_transport_selectors() {
+        assert_eq!(
+            DeviceTarget::parse(Some("adb:R52X")),
+            DeviceTarget::Adb {
+                serial: Some("R52X".to_owned())
+            }
+        );
+        assert_eq!(
+            DeviceTarget::parse(Some("wifi:192.168.1.5:45123")),
+            DeviceTarget::Wifi {
+                address: "192.168.1.5:45123".to_owned()
+            }
+        );
+        // A bare value keeps working as an ADB serial.
+        assert_eq!(
+            DeviceTarget::parse(Some("emulator-5554")),
+            DeviceTarget::Adb {
+                serial: Some("emulator-5554".to_owned())
+            }
+        );
+        // Empty and missing selectors both mean "the only ready device".
+        assert_eq!(
+            DeviceTarget::parse(None),
+            DeviceTarget::Adb { serial: None }
+        );
+        assert_eq!(
+            DeviceTarget::parse(Some("  ")),
+            DeviceTarget::Adb { serial: None }
+        );
+        assert_eq!(
+            DeviceTarget::parse(Some("adb:")),
+            DeviceTarget::Adb { serial: None }
+        );
+    }
+
+    #[test]
+    fn labels_match_the_ids_the_daemon_returns() {
+        assert_eq!(
+            DeviceTarget::Adb {
+                serial: Some("R52X".to_owned())
+            }
+            .label(),
+            "adb:R52X"
+        );
+        assert_eq!(DeviceTarget::Adb { serial: None }.label(), "adb:auto");
+        assert_eq!(
+            DeviceTarget::Wifi {
+                address: "192.168.1.5:45123".to_owned()
+            }
+            .label(),
+            "wifi:192.168.1.5:45123"
+        );
+    }
+
+    #[test]
+    fn parses_a_wifi_selector_back_to_the_same_target() {
+        let target = DeviceTarget::Wifi {
+            address: "10.0.0.7:5000".to_owned(),
+        };
+        assert_eq!(DeviceTarget::parse(Some(&target.label())), target);
+        assert_eq!(target.label(), "wifi:10.0.0.7:5000");
     }
 }

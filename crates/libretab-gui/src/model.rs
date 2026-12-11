@@ -69,7 +69,7 @@ pub fn settings_fields(settings: &Settings) -> (i32, i32, bool) {
     )
 }
 
-/// Rows for the "Tablets over ADB" panel.
+/// Rows for the "Tablets" panel (ADB and Wi-Fi).
 pub fn device_rows(devices: &[VisibleDevice]) -> Vec<DeviceRow> {
     devices
         .iter()
@@ -78,14 +78,18 @@ pub fn device_rows(devices: &[VisibleDevice]) -> Vec<DeviceRow> {
                 .paired_name
                 .as_deref()
                 .zip(device.paired_fingerprint.as_deref());
+            let transport = device.transport.name();
             let detail = match paired {
-                Some((name, fingerprint)) => {
-                    format!("{}  ·  {fingerprint}  ·  paired as {name}", device.serial)
-                }
-                None => format!("{}  ·  not paired", device.serial),
+                Some((name, fingerprint)) => format!(
+                    "{}  ·  {transport}  ·  {fingerprint}  ·  paired as {name}",
+                    device.id
+                ),
+                None => format!("{}  ·  {transport}  ·  not paired", device.id),
             };
             DeviceRow {
-                serial: device.serial.as_str().into(),
+                // The Slint row calls this `serial`; it holds the transport-
+                // prefixed selector the daemon expects back.
+                serial: device.id.as_str().into(),
                 model: device.model.as_deref().unwrap_or_default().into(),
                 state: device.state.as_str().into(),
                 detail: detail.into(),
@@ -240,15 +244,17 @@ mod tests {
     fn devices_show_pairing_state() {
         let devices = vec![
             VisibleDevice {
-                serial: "R52X".to_owned(),
+                id: "adb:R52X".to_owned(),
+                transport: libretab_core::DeviceTransport::Adb,
                 state: "device".to_owned(),
                 model: Some("SM-P620".to_owned()),
                 paired_name: Some("Galaxy Tab S6 Lite".to_owned()),
                 paired_fingerprint: Some("1234abcd".to_owned()),
             },
             VisibleDevice {
-                serial: "emulator-5554".to_owned(),
-                state: "unauthorized".to_owned(),
+                id: "wifi:192.168.1.5:45123".to_owned(),
+                transport: libretab_core::DeviceTransport::Wifi,
+                state: "discovered".to_owned(),
                 model: None,
                 paired_name: None,
                 paired_fingerprint: None,
@@ -259,8 +265,12 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[0].paired);
         assert!(rows[0].detail.contains("paired as Galaxy Tab S6 Lite"));
+        assert!(rows[0].detail.contains("adb"));
+        assert_eq!(rows[0].serial.as_str(), "adb:R52X");
         assert_eq!(rows[0].model.as_str(), "SM-P620");
         assert!(!rows[1].paired);
+        assert!(rows[1].detail.contains("wifi"));
+        assert_eq!(rows[1].serial.as_str(), "wifi:192.168.1.5:45123");
         assert_eq!(rows[1].model.as_str(), "");
         assert!(rows[1].detail.contains("not paired"));
     }

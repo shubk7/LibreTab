@@ -44,6 +44,9 @@ zeroize = "1.8"
 hkdf = "0.12"
 sha2 = "0.10"
 
+# mDNS/DNS-SD discovery for Wi-Fi tablets (ADR-0035). Apache-2.0 OR MIT.
+mdns-sd = "0.22"
+
 # Dashboard (Slint). ADR-0009; GPLv3-compatible licensing in deny.toml.
 slint = { version = "1.19", default-features = false, features = [
     "std",
@@ -56,6 +59,7 @@ slint = { version = "1.19", default-features = false, features = [
     "accessibility",
 ] }
 slint-build = "1.19"
+
 # StatusNotifierItem tray. The blocking API with async-io matches the zbus
 # runtime already pulled in by Slint's accessibility support (no tokio runtime).
 ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }

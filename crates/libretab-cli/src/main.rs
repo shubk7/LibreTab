@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use libretab_core::{
-    ActiveSessionInfo, ConnectionState, DaemonStatus, IpcClient, IpcRequest, IpcResponse,
-    PeerSummary, PipelineSnapshot, Settings, StageTiming, VisibleDevice, default_socket_path,
+    ActiveSessionInfo, ConnectionState, DaemonStatus, DeviceTarget, IpcClient, IpcRequest,
+    IpcResponse, PeerSummary, PipelineSnapshot, Settings, StageTiming, VisibleDevice,
+    default_socket_path,
 };
 
 fn main() -> ExitCode {
@@ -25,6 +26,8 @@ fn main() -> ExitCode {
 struct Args {
     socket: PathBuf,
     serial: Option<String>,
+    /// `--wifi` address for `pair`/`connect`.
+    wifi: Option<String>,
     /// `--bitrate-mbps` for the `settings` command.
     bitrate_mbps: Option<u32>,
     /// `--keyframe-seconds` for the `settings` command.
@@ -39,6 +42,7 @@ impl Args {
     fn parse() -> Result<Option<Self>, String> {
         let mut socket = default_socket_path();
         let mut serial = None;
+        let mut wifi = None;
         let mut bitrate_mbps = None;
         let mut keyframe_seconds = None;
         let mut duplicate_idle_frames = None;
@@ -57,6 +61,9 @@ impl Args {
                 }
                 Some("--serial") => {
                     serial = Some(value_string(next_value(&mut args, "--serial")?)?);
+                }
+                Some("--wifi") => {
+                    wifi = Some(value_string(next_value(&mut args, "--wifi")?)?);
                 }
                 Some("--bitrate-mbps") => {
                     bitrate_mbps = Some(number_value(&mut args, "--bitrate-mbps")?);
@@ -84,12 +91,33 @@ impl Args {
         Ok(Some(Self {
             socket,
             serial,
+            wifi,
             bitrate_mbps,
             keyframe_seconds,
             duplicate_idle_frames,
             command: command.unwrap_or_else(|| "status".to_owned()),
             positional,
         }))
+    }
+
+    /// Resolve `--wifi`, `--serial` and a positional selector to a target.
+    fn target(&self) -> Result<DeviceTarget, String> {
+        if let Some(address) = &self.wifi {
+            if self.serial.is_some() {
+                return Err("--wifi and --serial cannot be combined".to_owned());
+            }
+            return Ok(DeviceTarget::Wifi {
+                address: address.clone(),
+            });
+        }
+        if let Some(serial) = &self.serial {
+            return Ok(DeviceTarget::Adb {
+                serial: Some(serial.clone()),
+            });
+        }
+        Ok(DeviceTarget::parse(
+            self.positional.first().map(String::as_str),
+        ))
     }
 }
 
@@ -112,14 +140,13 @@ fn run() -> Result<(), String> {
     match args.command.as_str() {
         "status" => print_response(call(socket, IpcRequest::Status)?),
         "devices" => print_response(call(socket, IpcRequest::ListDevices)?),
-        "pair" => pair(
+        "pair" => pair(socket, args.target()?),
+        "connect" => print_response(call(
             socket,
-            args.serial.or_else(|| args.positional.first().cloned()),
-        ),
-        "connect" => {
-            let serial = args.serial.or_else(|| args.positional.first().cloned());
-            print_response(call(socket, IpcRequest::Connect { serial })?)
-        }
+            IpcRequest::Connect {
+                target: args.target()?,
+            },
+        )?),
         "disconnect" => print_response(call(socket, IpcRequest::Disconnect)?),
         "unpair" => {
             let selector = args
@@ -182,8 +209,8 @@ fn settings_line(settings: &Settings) -> String {
     )
 }
 
-fn pair(socket: &std::path::Path, serial: Option<String>) -> Result<(), String> {
-    let response = call(socket, IpcRequest::Pair { serial })?;
+fn pair(socket: &std::path::Path, target: DeviceTarget) -> Result<(), String> {
+    let response = call(socket, IpcRequest::Pair { target })?;
     let IpcResponse::PairChallenge(challenge) = response else {
         return print_response(response);
     };
@@ -240,8 +267,8 @@ fn print_response(response: IpcResponse) -> Result<(), String> {
             print_status(&status);
             Ok(())
         }
-        IpcResponse::Devices(devices) => {
-            print_devices(&devices);
+        IpcResponse::Devices { devices, warnings } => {
+            print_devices(&devices, &warnings);
             Ok(())
         }
         IpcResponse::Connected(info) => {
@@ -370,10 +397,9 @@ fn print_peer(peer: &PeerSummary) {
     );
 }
 
-fn print_devices(devices: &[VisibleDevice]) {
+fn print_devices(devices: &[VisibleDevice], warnings: &[String]) {
     if devices.is_empty() {
-        println!("No ADB devices.");
-        return;
+        println!("No tablets found.");
     }
     for device in devices {
         let paired = match (&device.paired_name, &device.paired_fingerprint) {
@@ -381,10 +407,14 @@ fn print_devices(devices: &[VisibleDevice]) {
             _ => "not paired".to_owned(),
         };
         let model = device.model.as_deref().unwrap_or("-");
+        let transport = device.transport.name();
         println!(
-            "{}  state={}  model={}  {paired}",
-            device.serial, device.state, model
+            "{}  [{transport}] state={}  model={}  {paired}",
+            device.id, device.state, model
         );
+    }
+    for warning in warnings {
+        println!("warning: {warning}");
     }
 }
 
@@ -416,13 +446,13 @@ fn print_usage() {
     println!(concat!(
         "libretab - LibreTab command-line client\n",
         "\n",
-        "Usage: libretab [--socket <PATH>] [--serial <SERIAL>] <COMMAND>\n",
+        "Usage: libretab [--socket <PATH>] [--serial <SERIAL> | --wifi <ADDR>] <COMMAND>\n",
         "\n",
         "Commands:\n",
         "  status                show daemon, session and paired tablets (default)\n",
-        "  devices               list tablets visible over ADB\n",
-        "  pair [SERIAL]         pair a tablet using the 6-digit code\n",
-        "  connect [SERIAL]      reconnect to a paired tablet and stream\n",
+        "  devices               list tablets visible over ADB and Wi-Fi\n",
+        "  pair [SELECTOR]       pair a tablet using the 6-digit code\n",
+        "  connect [SELECTOR]    reconnect to a paired tablet and stream\n",
         "  disconnect            end the active session\n",
         "  unpair <SELECTOR>     forget a tablet (name, serial, key or prefix)\n",
         "  settings [--bitrate-mbps N] [--keyframe-seconds N]\n",
@@ -433,6 +463,7 @@ fn print_usage() {
         "Options:\n",
         "  --socket <PATH>       daemon IPC socket (default: $XDG_RUNTIME_DIR/libretab/daemon.sock)\n",
         "  --serial <SERIAL>     choose an ADB device when several are connected\n",
+        "  --wifi <HOST:PORT>    reach a tablet over Wi-Fi (address shown in the app)\n",
         "  --bitrate-mbps <N>    target video bitrate for `settings` (1-100)\n",
         "  --keyframe-seconds <N>\n",
         "                        seconds between keyframes for `settings` (1-30)\n",

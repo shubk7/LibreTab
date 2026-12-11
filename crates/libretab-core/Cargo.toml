@@ -14,11 +14,14 @@ authors.workspace = true
 # shared library builds with `default-features = false` and keeps just the
 # protocol session, transport and queue.
 default = ["host"]
-host = ["display"]
+host = ["display", "dep:mdns-sd"]
 display = ["dep:libretab-display", "dep:libretab-encode"]
 
 [dependencies]
 hex.workspace = true
+# LAN discovery for the Wi-Fi transport; host only, so the Android build does
+# not carry an mDNS stack it cannot use (Android advertises through NsdManager).
+mdns-sd = { workspace = true, optional = true }
 libretab-display = { workspace = true, optional = true }
 libretab-encode = { workspace = true, default-features = false, optional = true }
 libretab-proto.workspace = true

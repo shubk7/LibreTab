@@ -31,15 +31,17 @@ pub mod store;
 #[cfg(feature = "display")]
 pub mod timing;
 pub mod transport;
+#[cfg(feature = "host")]
+pub mod wifi;
 
 #[cfg(feature = "host")]
 pub use adb::{ANDROID_ABSTRACT_SERVICE, AdbClient, AdbDevice, AdbDeviceState};
 pub use error::{Error, Result};
 #[cfg(feature = "host")]
 pub use ipc::{
-    ActiveSessionInfo, ConnectionState, DaemonStatus, IPC_VERSION, IpcError, IpcRequest,
-    IpcResponse, MAX_IPC_MESSAGE, PairChallenge, PeerSummary, PipelineSnapshot, VisibleDevice,
-    default_socket_path,
+    ActiveSessionInfo, ConnectionState, DaemonStatus, DeviceTarget, DeviceTransport, IPC_VERSION,
+    IpcError, IpcRequest, IpcResponse, MAX_IPC_MESSAGE, PairChallenge, PeerSummary,
+    PipelineSnapshot, VisibleDevice, default_socket_path,
 };
 #[cfg(feature = "host")]
 pub use ipc::{IpcClient, IpcConnection, IpcListener};
@@ -60,3 +62,5 @@ pub use store::{StoreError, TrustStore, TrustedPeer, default_data_dir, now_unix_
 #[cfg(feature = "display")]
 pub use timing::{LatencySnapshot, StageTiming};
 pub use transport::{BoxedStream, ByteStream};
+#[cfg(feature = "host")]
+pub use wifi::{Discovery, TabletAdvert, WifiError};

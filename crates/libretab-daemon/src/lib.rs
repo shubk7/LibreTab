@@ -23,10 +23,11 @@ use std::time::{Duration, Instant};
 use libretab_core::session::{pair, reconnect};
 use libretab_core::{
     ActiveSessionInfo, AdbClient, AdbDevice, AdbDeviceState, ConnectionState, DaemonStatus,
-    DisplayPipeline, IpcConnection, IpcError, IpcListener, IpcRequest, IpcResponse, PairChallenge,
-    PeerSummary, PendingPairing, PipelineConfig, PipelineSnapshot, Role, Session, Settings,
-    SettingsError, StoreError, TrustStore, TrustedPeer, VisibleDevice, default_data_dir,
-    default_socket_path, now_unix_seconds,
+    DeviceTarget, DeviceTransport, Discovery, DisplayPipeline, IpcConnection, IpcError,
+    IpcListener, IpcRequest, IpcResponse, PairChallenge, PeerSummary, PendingPairing,
+    PipelineConfig, PipelineSnapshot, Role, Session, Settings, SettingsError, StoreError,
+    TrustStore, TrustedPeer, VisibleDevice, default_data_dir, default_socket_path,
+    now_unix_seconds, wifi,
 };
 use libretab_display::{DisplayBackend, FakeDisplay};
 #[cfg(feature = "ffmpeg")]
@@ -111,6 +112,11 @@ pub struct DaemonConfig {
     pub socket_path: PathBuf,
     /// ADB server client used for device discovery and transport.
     pub adb: AdbClient,
+    /// Browse the LAN for Wi-Fi tablets advertising `_libretab._tcp` (ADR-0035).
+    ///
+    /// Disabling it keeps the daemon completely off the network except for the
+    /// explicit ADB connection (`--no-wifi`).
+    pub wifi: bool,
     /// Display backend to use.
     pub display: DisplayKind,
 }
@@ -126,6 +132,7 @@ impl DaemonConfig {
             data_dir: default_data_dir()?,
             socket_path: default_socket_path(),
             adb: AdbClient::from_env()?,
+            wifi: true,
             display: DisplayKind::Fake,
         })
     }
@@ -167,6 +174,23 @@ pub fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     // silently streaming with different settings would be hard to notice.
     let settings = Settings::load(&config.data_dir)?;
     let mut listener = IpcListener::bind(&config.socket_path)?;
+    // Discovery is best effort: a machine with no usable network still serves
+    // ADB sessions, and the dashboard simply shows no Wi-Fi tablets.
+    let discovery = if config.wifi {
+        match Discovery::start() {
+            Ok(discovery) => {
+                tracing::info!("Wi-Fi discovery browsing {}", wifi::SERVICE_TYPE);
+                Some(discovery)
+            }
+            Err(err) => {
+                tracing::warn!(%err, "Wi-Fi discovery unavailable; ADB devices still work");
+                None
+            }
+        }
+    } else {
+        tracing::debug!("Wi-Fi discovery disabled");
+        None
+    };
     tracing::info!(
         socket = %config.socket_path.display(),
         data_dir = %config.data_dir.display(),
@@ -186,6 +210,7 @@ pub fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         session: None,
         next_pairing_id: 1,
         pair_retry_after: None,
+        discovery,
     };
 
     loop {
@@ -235,8 +260,20 @@ impl Default for Shared {
 struct Pending {
     id: u64,
     pairing: PendingPairing,
-    serial: String,
+    target: TargetMeta,
     stream: TcpStream,
+}
+
+/// Everything about a connection target that outlives the raw stream.
+#[derive(Debug, Clone)]
+struct TargetMeta {
+    /// Session line / log label (`adb:SERIAL`, `wifi:ADDR`).
+    label: String,
+    /// ADB serial, which is also what the trust store records for ADB peers.
+    adb_serial: Option<String>,
+    /// Static key the tablet advertised over mDNS, used to choose the peer
+    /// before an `IK` handshake.
+    discovered_key: Option<[u8; 32]>,
 }
 
 struct SessionControl {
@@ -267,6 +304,7 @@ struct Daemon {
     session: Option<SessionControl>,
     next_pairing_id: u64,
     pair_retry_after: Option<Instant>,
+    discovery: Option<Discovery>,
 }
 
 impl Daemon {
@@ -292,11 +330,11 @@ impl Daemon {
         match request {
             IpcRequest::Status => (self.status(), false),
             IpcRequest::ListDevices => (self.list_devices(), false),
-            IpcRequest::Pair { serial } => (self.begin_pair(serial), false),
+            IpcRequest::Pair { target } => (self.begin_pair(&target), false),
             IpcRequest::ConfirmPair { pairing_id, accept } => {
                 (self.confirm_pair(pairing_id, accept), false)
             }
-            IpcRequest::Connect { serial } => (self.connect(serial), false),
+            IpcRequest::Connect { target } => (self.connect(&target), false),
             IpcRequest::Disconnect => {
                 self.stop_session();
                 self.pending = None;
@@ -361,28 +399,48 @@ impl Daemon {
     }
 
     fn list_devices(&self) -> IpcResponse {
-        let devices = match self.config.adb.devices() {
-            Ok(devices) => devices,
-            Err(err) => return error_response(format!("adb: {err}")),
-        };
+        let mut devices = Vec::new();
+        let mut warnings = Vec::new();
 
-        let visible = devices
-            .into_iter()
-            .map(|device| {
-                let paired = self.store.find_by_serial(&device.serial);
-                VisibleDevice {
-                    serial: device.serial,
-                    state: state_name(&device.state),
-                    model: None,
+        match self.config.adb.devices() {
+            Ok(adb_devices) => {
+                for device in adb_devices {
+                    let paired = self.store.find_by_serial(&device.serial);
+                    devices.push(VisibleDevice {
+                        id: format!("adb:{}", device.serial),
+                        transport: DeviceTransport::Adb,
+                        state: state_name(&device.state),
+                        model: None,
+                        paired_name: paired.map(|peer| peer.name.clone()),
+                        paired_fingerprint: paired.map(TrustedPeer::fingerprint),
+                    });
+                }
+            }
+            // A Wi-Fi-only setup must still list tablets, so an unreachable ADB
+            // server is a warning next to the results rather than an error.
+            Err(err) => warnings.push(format!("adb: {err}")),
+        }
+
+        if let Some(discovery) = &self.discovery {
+            for tablet in discovery.tablets() {
+                let paired = tablet
+                    .public_key
+                    .and_then(|key| self.store.find_by_key(&key));
+                devices.push(VisibleDevice {
+                    id: format!("wifi:{}", tablet.id()),
+                    transport: DeviceTransport::Wifi,
+                    state: "discovered".to_owned(),
+                    model: Some(tablet.device_name),
                     paired_name: paired.map(|peer| peer.name.clone()),
                     paired_fingerprint: paired.map(TrustedPeer::fingerprint),
-                }
-            })
-            .collect();
-        IpcResponse::Devices(visible)
+                });
+            }
+        }
+
+        IpcResponse::Devices { devices, warnings }
     }
 
-    fn begin_pair(&mut self, serial: Option<String>) -> IpcResponse {
+    fn begin_pair(&mut self, target: &DeviceTarget) -> IpcResponse {
         if self.session.is_some() {
             return error_response("a session is active; disconnect first".to_owned());
         }
@@ -397,21 +455,16 @@ impl Daemon {
             }
         }
 
-        let (serial, _device) = match self.resolve_device(serial) {
+        let (stream, meta) = match self.open_target(target) {
             Ok(found) => found,
             Err(message) => return error_response(message),
-        };
-
-        let stream = match self.config.adb.open(&serial) {
-            Ok(stream) => stream,
-            Err(err) => return error_response(format!("adb: {err}")),
         };
         if let Err(err) = set_handshake_timeouts(&stream) {
             return error_response(format!("could not configure handshake timeout: {err}"));
         }
         let control = match stream.try_clone() {
             Ok(control) => control,
-            Err(err) => return error_response(format!("could not clone ADB stream: {err}")),
+            Err(err) => return error_response(format!("could not clone session stream: {err}")),
         };
 
         let pairing = match pair(
@@ -441,7 +494,7 @@ impl Daemon {
         self.pending = Some(Pending {
             id,
             pairing,
-            serial,
+            target: meta,
             stream: control,
         });
         {
@@ -473,7 +526,7 @@ impl Daemon {
 
         let Pending {
             pairing,
-            serial,
+            target,
             stream,
             ..
         } = pending;
@@ -482,7 +535,7 @@ impl Daemon {
         let peer = TrustedPeer {
             public_key: peer_key,
             name: peer_hello.device_name,
-            adb_serial: Some(serial.clone()),
+            adb_serial: target.adb_serial.clone(),
             paired_at_unix_s: now_unix_seconds(),
         };
         if let Err(err) = self.store.trust_peer(peer) {
@@ -494,10 +547,10 @@ impl Daemon {
         }
         self.pair_retry_after = None;
         let session = pairing.confirm();
-        self.start_session(session, serial, peer_key, stream)
+        self.start_session(session, target, peer_key, stream)
     }
 
-    fn connect(&mut self, serial: Option<String>) -> IpcResponse {
+    fn connect(&mut self, target: &DeviceTarget) -> IpcResponse {
         if self.session.is_some() {
             return error_response("already connected; disconnect first".to_owned());
         }
@@ -505,25 +558,21 @@ impl Daemon {
             return error_response("finish or reject the pending pairing first".to_owned());
         }
 
-        let (serial, _device) = match self.resolve_device(serial) {
+        let (stream, meta) = match self.open_target(target) {
             Ok(found) => found,
             Err(message) => return error_response(message),
         };
-        let peer = match self.peer_for_serial(&serial) {
+        let peer = match self.peer_for_target(&meta) {
             Ok(peer) => peer,
             Err(message) => return error_response(message),
         };
 
-        let stream = match self.config.adb.open(&serial) {
-            Ok(stream) => stream,
-            Err(err) => return error_response(format!("adb: {err}")),
-        };
         if let Err(err) = set_handshake_timeouts(&stream) {
             return error_response(format!("could not configure handshake timeout: {err}"));
         }
         let control = match stream.try_clone() {
             Ok(control) => control,
-            Err(err) => return error_response(format!("could not clone ADB stream: {err}")),
+            Err(err) => return error_response(format!("could not clone session stream: {err}")),
         };
 
         let session = match reconnect(
@@ -540,7 +589,7 @@ impl Daemon {
             return error_response(format!("could not clear handshake timeout: {err}"));
         }
 
-        self.start_session(session, serial, peer.public_key, control)
+        self.start_session(session, meta, peer.public_key, control)
     }
 
     fn unpair(&mut self, selector: &str) -> IpcResponse {
@@ -589,7 +638,7 @@ impl Daemon {
     fn start_session(
         &mut self,
         session: Session,
-        serial: String,
+        target: TargetMeta,
         peer_key: [u8; 32],
         control: TcpStream,
     ) -> IpcResponse {
@@ -616,7 +665,7 @@ impl Daemon {
             reader_stream,
             shutdown_stream,
             peer_name: session_peer_name,
-            transport: format!("adb:{serial}"),
+            transport: target.label.clone(),
             peer_key,
             shared: Arc::clone(&self.shared),
             stop: Arc::clone(&stop),
@@ -633,7 +682,11 @@ impl Daemon {
 
         match started_rx.recv_timeout(SESSION_START_TIMEOUT) {
             Ok(Ok(info)) => {
-                if let Err(err) = self.store.record_adb_serial(&peer_key, &serial) {
+                // Only an ADB serial goes in the peer store; a Wi-Fi address is
+                // a DHCP lease, not an identity.
+                if let Some(serial) = &target.adb_serial
+                    && let Err(err) = self.store.record_adb_serial(&peer_key, serial)
+                {
                     tracing::warn!(%err, "could not remember ADB serial for paired device");
                 }
                 self.session = Some(SessionControl {
@@ -714,6 +767,75 @@ impl Daemon {
             return Ok(self.store.peers()[0].clone());
         }
         Err("this device is not paired and several tablets are paired; pair it first".to_owned())
+    }
+
+    /// Open the byte stream for `target` and remember how it was reached.
+    fn open_target(&self, target: &DeviceTarget) -> Result<(TcpStream, TargetMeta), String> {
+        match target {
+            DeviceTarget::Adb { serial } => {
+                let (serial, _device) = self.resolve_device(serial.clone())?;
+                let stream = self
+                    .config
+                    .adb
+                    .open(&serial)
+                    .map_err(|err| format!("adb: {err}"))?;
+                Ok((
+                    stream,
+                    TargetMeta {
+                        label: format!("adb:{serial}"),
+                        adb_serial: Some(serial),
+                        discovered_key: None,
+                    },
+                ))
+            }
+            DeviceTarget::Wifi { address } => {
+                let address = address.trim();
+                if address.is_empty() {
+                    return Err("Wi-Fi address is empty; use the address the app shows".to_owned());
+                }
+                // Discovery is only needed to find the *stored key*; dialling
+                // the address works even when mDNS is blocked.
+                let discovered = self.discovery.as_ref().and_then(|d| d.find(address));
+                let stream = wifi::connect(address, wifi::CONNECT_TIMEOUT)
+                    .map_err(|err| format!("wifi {address}: {err}"))?;
+                Ok((
+                    stream,
+                    TargetMeta {
+                        label: format!("wifi:{address}"),
+                        adb_serial: None,
+                        discovered_key: discovered.and_then(|advert| advert.public_key),
+                    },
+                ))
+            }
+        }
+    }
+
+    /// Choose the stored key for `IK` before the handshake starts.
+    fn peer_for_target(&self, target: &TargetMeta) -> Result<TrustedPeer, String> {
+        if let Some(serial) = &target.adb_serial {
+            return self.peer_for_serial(serial);
+        }
+        if let Some(key) = target.discovered_key {
+            if let Some(peer) = self.store.find_by_key(&key) {
+                return Ok(peer.clone());
+            }
+            return Err(
+                "this tablet is not paired with this host; run `libretab pair <address>` first"
+                    .to_owned(),
+            );
+        }
+        // A manually typed address (or an advertisement without a key) gives no
+        // way to name the peer key up front. With one stored peer this still
+        // works: IK authenticates the tablet, so a stranger simply fails the
+        // handshake. With several, guessing would leak which tablets the host
+        // knows, so ask the user to pair.
+        if self.store.peers().is_empty() {
+            return Err("no paired tablets; run `libretab pair <address>` first".to_owned());
+        }
+        if self.store.peers().len() == 1 {
+            return Ok(self.store.peers()[0].clone());
+        }
+        Err("the tablet advertised no key and several tablets are paired; pair it first".to_owned())
     }
 }
 
