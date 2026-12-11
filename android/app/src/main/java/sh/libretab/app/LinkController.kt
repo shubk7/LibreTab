@@ -44,6 +44,7 @@ class LinkController(context: Context) {
     @Volatile private var running = false
     @Volatile private var expectPairing = false
     private var server: LocalServerSocket? = null
+    private var wifi: WifiListener? = null
     private var acceptThread: Thread? = null
     private var receiveThread: Thread? = null
     private var pending: PendingPair? = null
@@ -64,16 +65,25 @@ class LinkController(context: Context) {
         Log.i(TAG, "identity ${identity.publicKeyFingerprint()}, low-latency decode=$lowLatency")
     }
 
-    /** Start accepting host connections on `localabstract:libretab`. */
+    /**
+     * Start accepting host connections over ADB (`localabstract:libretab`) and
+     * Wi-Fi (DNS-SD discovery plus TCP).
+     */
     fun startListening() {
         if (running) return
         running = true
-        state.value = LinkState(
-            status = "Waiting for the host",
-            detail = "Socket $SOCKET_NAME, key ${identity.publicKeyFingerprint()}",
-        )
         server = LocalServerSocket(SOCKET_NAME)
         acceptThread = thread(name = "libretab-accept") { acceptLoop() }
+
+        // Wi-Fi is additive: the app still works over ADB when the network is
+        // locked down or mDNS is blocked.
+        val wifiListener = WifiListener(appContext, identity) { fd -> handleConnection(fd) }
+        wifi = wifiListener
+        val detail = "ADB $SOCKET_NAME · ${wifiListener.start()}"
+        state.value = LinkState(
+            status = "Waiting for the host",
+            detail = "$detail · key ${identity.publicKeyFingerprint()}",
+        )
     }
 
     /** Next incoming connection pairs again, even if a host is already trusted. */
@@ -125,6 +135,8 @@ class LinkController(context: Context) {
         } catch (e: IOException) {
             Log.w(TAG, "closing the server socket failed", e)
         }
+        wifi?.stop()
+        wifi = null
         session?.disconnect()
         acceptThread?.join(THREAD_JOIN_MS)
         receiveThread?.join(THREAD_JOIN_MS)
@@ -153,11 +165,11 @@ class LinkController(context: Context) {
                 Log.i(TAG, "accept failed: ${e.message}")
                 null
             } ?: break
-            handleConnection(socket)
+            handleLocalSocket(socket)
         }
     }
 
-    private fun handleConnection(socket: LocalSocket) {
+    private fun handleLocalSocket(socket: LocalSocket) {
         // Rust gets its own descriptor; detachFd() transfers ownership so the
         // ParcelFileDescriptor cannot close it behind our back.
         val fd = try {
@@ -173,6 +185,27 @@ class LinkController(context: Context) {
             } catch (e: IOException) {
                 Log.w(TAG, "closing the accepted socket failed", e)
             }
+        }
+        handleConnection(fd)
+    }
+
+    /**
+     * Run the handshake for one accepted descriptor (ADB or Wi-Fi).
+     *
+     * Synchronized and single-session: the two accept threads (ADB and Wi-Fi)
+     * must not interleave handshakes, and a second tablet cannot replace a live
+     * session by arriving later.
+     */
+    @Synchronized
+    private fun handleConnection(fd: Int) {
+        if (!running) {
+            closeFd(fd)
+            return
+        }
+        if (session != null || pending != null) {
+            Log.i(TAG, "rejecting a second connection while busy")
+            closeFd(fd)
+            return
         }
 
         val pairing = expectPairing || identity.trustedHostKey() == null
@@ -202,6 +235,14 @@ class LinkController(context: Context) {
                     detail = "Tap Pair new host, then pair again from the computer",
                 )
             }
+        }
+    }
+
+    private fun closeFd(fd: Int) {
+        try {
+            ParcelFileDescriptor.adoptFd(fd).close()
+        } catch (e: IOException) {
+            Log.w(TAG, "closing an unused connection failed", e)
         }
     }
 

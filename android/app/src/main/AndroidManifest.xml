@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- No permissions: the app talks to the host over an abstract local
-         socket, not over the network. -->
+    <!-- ADB uses an abstract local socket; Wi-Fi uses a TCP socket and DNS-SD
+         (NsdManager) so the host can find the tablet on the LAN (ADR-0035). -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:allowBackup="false"
         android:label="LibreTab"

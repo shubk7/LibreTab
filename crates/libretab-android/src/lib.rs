@@ -74,6 +74,15 @@ impl From<libretab_proto::Error> for LinkError {
     }
 }
 
+/// Protocol version ("major.minor") advertised in the mDNS TXT record.
+///
+/// Taken from the shared crate so the app cannot drift from the host.
+#[uniffi::export]
+#[must_use]
+pub fn protocol_version() -> String {
+    PROTOCOL_VERSION.to_string()
+}
+
 /// Small descriptor helpers; the only unsafe code in the crate.
 mod fd {
     use super::{File, FromRawFd, LinkError, RawFd};
@@ -102,6 +111,30 @@ mod fd {
         // SAFETY: shutdown on a socket (even one already closed by the peer)
         // is harmless.
         unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+    }
+
+    /// Clear a read timeout set by the app for the handshake phase.
+    ///
+    /// The TCP listener arms `SO_RCVTIMEO` before handing the socket over so a
+    /// silent scanner cannot hold the accept thread forever. After the Noise
+    /// handshake the session may legitimately be idle for a long time, so the
+    /// timeout has to go again. A zero `timeval` means "block forever".
+    pub fn clear_read_timeout(fd: RawFd) {
+        let timeout = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        // SAFETY: `fd` is a live socket descriptor for the duration of the
+        // handshake, and `timeout` is a correctly sized `timeval`.
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                std::ptr::from_ref(&timeout).cast(),
+                std::mem::size_of_val(&timeout) as libc::socklen_t,
+            );
+        }
     }
 }
 
@@ -396,6 +429,15 @@ impl TabletIdentity {
         hex::encode(&self.keypair.public_key()[..4])
     }
 
+    /// Full lowercase hex public key, for the mDNS `fp` TXT record.
+    ///
+    /// The host compares it with its trusted-peer list to pick the key for the
+    /// reconnect handshake (ADR-0035).
+    #[must_use]
+    pub fn public_key_hex(&self) -> String {
+        hex::encode(self.keypair.public_key())
+    }
+
     /// The host key this tablet trusts, if it has paired before.
     #[must_use]
     pub fn trusted_host_key(&self) -> Option<Vec<u8>> {
@@ -438,6 +480,9 @@ impl TabletIdentity {
             &self.keypair,
             self.hello.clone(),
         )?;
+        // The app may have armed a handshake read timeout on a TCP socket; the
+        // session must be allowed to idle afterwards.
+        fd::clear_read_timeout(fd);
         Ok(Arc::new(PendingPair {
             inner: Mutex::new(Some(pending)),
             fd,
@@ -463,6 +508,7 @@ impl TabletIdentity {
             trusted.as_ref(),
             self.hello.clone(),
         )?;
+        fd::clear_read_timeout(fd);
         TabletSession::new(session, fd)
     }
 }
