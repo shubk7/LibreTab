@@ -27,7 +27,30 @@ Each transport provides an ordered reliable byte stream. The Noise **initiator i
 | ADB | The host speaks the ADB server protocol (`127.0.0.1:5037`, overridable with `ADB_SERVER_SOCKET`) to select the device and open the Android app's abstract socket `localabstract:libretab`. No `adb forward` child process or port allocation is needed. Requires developer options, so this is the first dev transport but not the best UX. |
 | AOA | Host acts as USB accessory host. No developer options needed. |
 | USB tethering | Plain TCP over the tethered interface. |
-| Wi-Fi | TCP on the local network; tablet finds the host via mDNS (verify). A UDP datagram path for video/audio is a future addition. |
+| Wi-Fi | TCP on the local network. The tablet advertises `_libretab._tcp.local.` through DNS-SD (Android `NsdManager`) and the host browses for it; the app also shows the `ip:port` for networks that block multicast (ADR-0035). No wire-format change: the same Noise handshake and framing run over the TCP stream. A UDP datagram path for video/audio is a future addition. |
+
+### Wi-Fi discovery (DNS-SD)
+
+The host discovers tablets with mDNS; the service is informational, not a trust
+decision. Pairing and reconnects still use the Noise handshake, and the host
+verifies the tablet's static key as usual.
+
+| Field | Value |
+|---|---|
+| Service type | `_libretab._tcp.local.` |
+| Port | the TCP port the app is listening on |
+| TXT `v` | protocol version (`major.minor`), informational |
+| TXT `fp` | the tablet's static X25519 public key as 64 lowercase hex characters |
+| TXT `name` | a human-readable device name |
+
+`fp` exists because the reconnect handshake (`IK`) needs the peer's static key
+**before** the first message. The host matches it against its trust store and
+uses that key. If it does not match, the host does not fall back silently: the
+user must pair, which runs `XX` and the 6-digit code. The key is public by
+design (it is also the identity stored after pairing), so advertising it over
+mDNS reveals nothing that a reconnect would not. A missing `fp` is allowed;
+with exactly one paired tablet the host still reconnects, and with several it
+asks the user to pair first rather than probing keys in sequence.
 
 ## Noise
 

@@ -80,9 +80,11 @@ Terminal 2, CLI:
 
 ```
 just cli status                          # daemon, session, paired tablets
-just cli devices                         # tablets visible over ADB
+just cli devices                         # tablets visible over ADB and Wi-Fi
 just cli pair                            # show the code, press y when it matches
 just cli connect                         # start streaming to a paired tablet
+just cli -- --wifi 192.168.1.5:45123 pair  # pair over Wi-Fi using the address in the app
+just cli -- --wifi 192.168.1.5:45123 connect
 just cli disconnect
 just cli unpair "Galaxy Tab S6 Lite"
 just cli settings                        # bitrate and keyframe interval
@@ -112,6 +114,19 @@ accepted, the tablet is half-paired: tap **Pair new host** in the app and pair
 again (B-009). The app must be open and listening on `localabstract:libretab`
 before `just cli connect`, because the host side dials out over ADB.
 
+For Wi-Fi, open the app first: it binds an ephemeral TCP port, advertises
+`_libretab._tcp` and shows an address like `192.168.1.5:45123` under
+**Waiting for the host**. The daemon browses for the service, so `just cli
+devices` lists `wifi:192.168.1.5:45123` and `just cli pair`/`connect` accept
+that selector. `--wifi <ADDR>` works without discovery and is the fallback when
+the network blocks multicast (many guest and corporate Wi-Fi networks do). Put
+both devices on the same network and allow inbound TCP to the app; the traffic
+is Noise-encrypted, so the network does not need to be trusted. A Wi-Fi
+reconnect needs the tablet's key before the handshake; the mDNS `fp` record
+supplies it. Without `fp` (manual address, discovery disabled) the daemon uses
+the key when exactly one tablet is paired and otherwise asks you to pair.
+`just daemon -- --no-wifi` turns discovery off entirely.
+
 A tablet that already trusts a different host key (reinstalled host, new
 `--data-dir`, or the test directory from a previous session) cannot be
 reconnected: the app shows **Host not trusted**. Tap **Pair new host** there
@@ -129,7 +144,7 @@ frame period: if it sits near 20 ms while encode is a few milliseconds, the
 display backend is the limit, not the encoder. See "Component timing" in
 TESTING.md.
 
-`libretabd` stores `host.key`, `peers.bin` and `config.toml` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; the CLI takes `--socket` and `--serial`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
+`libretabd` stores `host.key`, `peers.bin` and `config.toml` under `$XDG_DATA_HOME/libretab` (or `~/.local/share/libretab`) with owner-only permissions, and listens on `$XDG_RUNTIME_DIR/libretab/daemon.sock`. Override with `--data-dir`, `--socket` and `--adb HOST:PORT`; `--no-wifi` disables LAN discovery. The CLI takes `--socket`, `--serial` and `--wifi HOST:PORT`. Logs go to stderr and are controlled by `RUST_LOG` (default `info`); never log pairing codes or keys.
 
 `config.toml` holds the user-editable streaming settings (ADR-0025):
 `bitrate_mbps` (1-100), `keyframe_seconds` (1-30) and `duplicate_idle_frames`
@@ -196,7 +211,7 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 `android/app/src/main/jniLibs/` and `android/app/src/main/java/uniffi/` are generated and gitignored; regenerate them with `just android-rust` after changing the Rust API. The Gradle wrapper is committed. AGP 9 has built-in Kotlin support, so the build does not apply the `kotlin-android` plugin.
 
-The app listens on `localabstract:libretab`; enable developer options and USB debugging on the tablet, then pair from the host with `just cli pair`.
+The app listens on `localabstract:libretab`; enable developer options and USB debugging on the tablet, then pair from the host with `just cli pair`. It also starts a Wi-Fi listener on an ephemeral TCP port and advertises `_libretab._tcp` with the device name and public key; the status line shows the `ip:port` to use when mDNS is blocked. Wi-Fi needs no developer options, only the app open and both devices on the same network.
 
 ### Setting up `just` and `gh`
 

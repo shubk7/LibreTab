@@ -59,6 +59,15 @@ trait Transport {
 ```
 v1 implements only streams. Datagram support is designed in but not built (DECISIONS ADR-0005).
 
+`libretab-core::wifi` adds LAN discovery on top of that contract: a background
+thread browses `_libretab._tcp.local.` with `mdns-sd` and keeps a snapshot of
+the tablets it has seen, and `wifi::connect` dials a numeric `host:port` with a
+bounded timeout and `TCP_NODELAY`. The Android app advertises through
+`NsdManager` and binds an ephemeral TCP port; the host needs neither ADB nor
+`adb forward` for a Wi-Fi session (ADR-0035). Discovery is best effort and can
+be turned off with `libretabd --no-wifi`; an unreachable mDNS daemon logs a
+warning and leaves ADB working.
+
 ### Display (`libretab-display`)
 ```rust
 trait DisplayBackend {

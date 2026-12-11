@@ -229,6 +229,15 @@ Consequences: The daemon, protocol and network code stay unprivileged; the privi
 
 ---
 
+## ADR-0035: Wi-Fi uses TCP plus DNS-SD, with the tablet key in the TXT record
+
+Status: Accepted (host and app implemented; hardware validation pending)
+Context: M5 needs a transport that works without developer options and a cable. ADR-0005 already fixes the stream contract: the protocol only needs ordered reliable bytes, and `libretab-proto` frames and encrypts them identically on every transport. The host also has no way to name the tablet's static key before a reconnect `IK` handshake, and trying every stored key in turn would tell an observer which tablets a host knows. Two discovery options existed: a fixed port plus manual entry, or mDNS/DNS-SD. Fixed ports collide, cannot follow a DHCP address, and still need manual typing.
+Decision: A Wi-Fi session is the existing Noise handshake and framing over a plain `TcpStream`; no wire-format change. The Android app binds an ephemeral TCP port and advertises `_libretab._tcp.local.` through `NsdManager`; the host browses with `mdns-sd` on its own thread. TXT records are `v` (protocol version), `fp` (the tablet's full static X25519 public key in hex) and `name` (device name). The host dials the advertised `ip:port`, matches `fp` against its trust store and uses that key for `IK`; a mismatch means pairing, never silent trust. The app also displays `ip:port` for networks that block multicast, and the daemon accepts a manually typed address. Device selectors become transport-prefixed (`adb:<serial>`, `wifi:<host:port>`), the IPC schema goes to version 6 with `DeviceTarget`, and only ADB sessions record an `adb_serial` in the trust store (a DHCP lease is not an identity). `--no-wifi` disables browsing, and discovery failure is a warning, not a daemon failure.
+Consequences: No USB, developer options or port forwarding are needed for the normal path, and DHCP changes are handled by re-resolution rather than a fixed address. `fp` is public (it is the identity the host already stores), so it does not create a new disclosure; an observer still learns that a LibreTab tablet is present, which is inherent to advertising. Multicast is often blocked on guest/corporate networks and by client isolation, so the manual address path and the visible `ip:port` are required, not optional. mDNS is best effort: a host that cannot start the browser keeps ADB working. Wi-Fi adds a dependency (`mdns-sd`) and an Android `INTERNET` permission. Video over Wi-Fi still uses the reliable TCP path; the datagram path for latency-sensitive media remains future work, as does automatic transport switching when both ADB and Wi-Fi are available. Hardware latency and loss on the physical tablet are still unmeasured.
+
+---
+
 ## Template
 
 ```

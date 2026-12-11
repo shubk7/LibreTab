@@ -78,8 +78,23 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-057 | fixed | packaging | Windows 11 | The bundle's `install.ps1` treated pnputil's 259 "package already staged, nothing changed" as a failure, so reinstalling over an existing package aborted before registering the helper | `5a9f6cd` |
 | B-058 | fixed | ci | windows-latest | The Windows CI job looked for the driver toolset in VS 2022's `v170` directory, but `windows-latest` now installs VS 18, where the WDK 26100 extension does not register it | `8b59999` |
 | B-059 | fixed | cli | Windows 11 | `libretabd --help` printed the Linux XDG socket and data-directory defaults on Windows | this commit |
+| B-060 | fixed | android | Android | The Wi-Fi listener's `ParcelFileDescriptor` wrapper could close the socket descriptor a second time when `dup` failed | this commit |
 
 ## Entries
+
+### B-060: A failed socket duplication could close the Wi-Fi descriptor twice
+- Status: fixed
+- Area: android / Wi-Fi transport
+- Platform: Android
+- Found: 2026-12-11, by review of the new Wi-Fi listener before its first commit.
+- Steps to reproduce: make `ParcelFileDescriptor.dup` throw (for example by exhausting descriptors) while accepting a Wi-Fi connection.
+- Expected: the accepted socket is closed once and no stale descriptor number remains in a `ParcelFileDescriptor` that a finalizer could close later.
+- Actual: the wrapper around the socket's own descriptor was left attached when `dup` threw; the `finally` closed the Java `Socket`, and the wrapper could later close the same descriptor number after it had been reused.
+- Evidence: code inspection; the failure path is not exercised by the JVM unit tests.
+- Root cause: `ParcelFileDescriptor.fromSocket` borrows the socket's descriptor instead of duplicating it, and only the success path detached it.
+- Fix: detach the borrowed wrapper in a `finally`, so the `Socket` remains the single owner on every path; only the duplicate is handed to Rust.
+- Regression test: none. The descriptor hand-off needs a real Android runtime and socket, and the JVM tests do not exercise `ParcelFileDescriptor`; the ownership rule is documented in `WifiListener.handOver`.
+- Notes: same borrow/duplicate rule as the existing ADB local socket path, which duplicates before detaching.
 
 ### B-058: The Windows CI toolchain assumed Visual Studio 2022 on windows-latest
 - Status: fixed

@@ -67,7 +67,7 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 
 - [ ] AOA
 - [ ] USB tethering
-- [ ] Wi-Fi (mDNS discovery, TCP), then optional UDP datagram path for video/audio
+- [ ] Wi-Fi: DNS-SD discovery and TCP transport are implemented (ADR-0035); validate on the physical tablet, then add the optional UDP datagram path for video/audio
 - [ ] Transport switching and reconnect behavior
 
 ## M6: Camera, microphone, speakers (completing this milestone = release 1.0)
@@ -120,3 +120,4 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 | R-015 | Linux display | The KWin GPU-rendering fix is a local patch (`packaging/kwin/`, ADR-0030): it can break on a KWin update and has not been tested on SoC/hybrid systems with a discrete primary GPU | Rebase and re-run spike S7 per KWin release; upstream the patch; test on target hardware | open |
 | R-016 | Windows host | `SwDeviceCreate` requires administrator access, but the dashboard and session clients should stay unprivileged. The daemon therefore needs elevation or a separate privileged service/helper that owns the monitor | Decide the privileged host shape before the Windows daemon; keep the security boundary minimal | answered: a small elevated per-session display helper owns the device and ring and hands the daemon duplicated section/event handles over a local pipe; the daemon stays unprivileged (ADR-0034, S9) |
 | R-017 | Windows display | IddCx frame delivery costs a staging-texture readback plus a `memcpy` into the shared section per presented frame; CPU and latency at a full-screen 2000x1200@60 desktop on target hardware are unmeasured | Measure on real hardware with full-screen 60 fps content during the Windows daemon integration; move to a GPU-side copy or a D3D11 shared texture if it is too expensive | open (the animated VM desktop delivered 24-31 fps with no seqlock retries, ADR-0033; the helper path added no copy) |
+| R-018 | Wi-Fi transport | mDNS discovery and TCP latency, loss and reconnect behavior are unmeasured on a real access point, and many guest/corporate networks block multicast or client-to-client traffic | Validate on the physical tablet with `just cli devices`, the manual `--wifi <addr>` fallback and a DHCP change; add the UDP datagram path only if reliable TCP latency is insufficient | open (host and app paths implemented, ADR-0035) |
