@@ -417,7 +417,7 @@ fn run_tablet_session_until_ready(
     mut session: Session,
     host_public: &[u8; 32],
     ready: &mpsc::Sender<()>,
-) {
+) -> Session {
     assert_eq!(
         session.peer_static(),
         host_public,
@@ -454,7 +454,9 @@ fn run_tablet_session_until_ready(
             break;
         }
     }
-    // Dropping `session` closes the socket without a Goodbye frame.
+    // The caller decides when to close: dropping the returned session closes
+    // the socket without a Goodbye frame.
+    session
 }
 
 #[test]
@@ -724,6 +726,146 @@ fn daemon_reaps_a_session_that_ends_by_itself() {
     again_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("tablet saw video after the session was reaped");
+
+    assert_ok(call(&socket_path, IpcRequest::Disconnect));
+    assert_ok(call(&socket_path, IpcRequest::Shutdown));
+    daemon.join().expect("daemon thread");
+    tablet_thread.join().expect("tablet thread");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tablet that stops reading (radio off, out of range, asleep) must not leave
+/// the daemon claiming a live stream for the kernel's multi-minute TCP
+/// retransmission window. The session socket's write timeout ends it, and the
+/// reaper then allows a new connection (B-064).
+#[test]
+fn daemon_ends_a_session_when_the_peer_stops_reading() {
+    let dir = temp_dir("stalled");
+    let data_dir = dir.join("data");
+    let socket_path = dir.join("daemon.sock");
+
+    let config = DaemonConfig {
+        data_dir: data_dir.clone(),
+        socket_path: socket_path.clone(),
+        adb: AdbClient::new("127.0.0.1:1".parse().expect("literal address")),
+        wifi: false,
+        display: DisplayKind::Fake,
+    };
+    let daemon = thread::spawn(move || libretab_daemon::run(config).expect("daemon run"));
+
+    wait_for(
+        || socket_path.exists() && data_dir.join("host.key").exists(),
+        Duration::from_secs(10),
+        "daemon socket and host key",
+    );
+    let host_public = host_public_key(&data_dir.join("host.key"));
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the tablet listener");
+    let address = listener.local_addr().expect("tablet address");
+    let transport = format!("wifi:{address}");
+    let target = DeviceTarget::Wifi {
+        address: address.to_string(),
+    };
+
+    let tablet = Arc::new(
+        SimTablet::with_modes("Wi-Fi Tab", vec![tablet_mode()]).expect("simulated tablet"),
+    );
+    let (sas_tx, sas_rx) = mpsc::channel();
+    let (proceed_tx, proceed_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (stall_tx, stall_rx) = mpsc::channel();
+    let (again_tx, again_rx) = mpsc::channel();
+
+    let tablet_for_thread = Arc::clone(&tablet);
+    let tablet_thread = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("pairing connection");
+        // A tiny receive buffer fills the host's send path in well under a
+        // second instead of leaving the test at the mercy of buffer autotuning.
+        socket2::SockRef::from(&stream)
+            .set_recv_buffer_size(4096)
+            .expect("small receive buffer");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("pairing timeout");
+        let pending = tablet_for_thread
+            .pair(Box::new(stream), libretab_core::Role::Responder)
+            .expect("tablet pair");
+        sas_tx
+            .send(pending.sas().as_string())
+            .expect("send tablet code");
+        proceed_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("user confirmed pairing");
+        let stalled = run_tablet_session_until_ready(pending.confirm(), &host_public, &ready_tx);
+        // Keep the socket open but stop reading: the host's writes fill the
+        // buffers and block, exactly like a tablet whose Wi-Fi vanished.
+        stall_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("test observed the session end");
+        drop(stalled);
+
+        let (stream, _) = listener.accept().expect("reconnect after the timeout");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("reconnect timeout");
+        let session = tablet_for_thread
+            .reconnect(Box::new(stream), libretab_core::Role::Responder, None)
+            .expect("tablet reconnect");
+        run_tablet_session(session, &host_public, &again_tx);
+    });
+
+    let challenge = match call(
+        &socket_path,
+        IpcRequest::Pair {
+            target: target.clone(),
+        },
+    ) {
+        IpcResponse::PairChallenge(challenge) => challenge,
+        other => panic!("unexpected pair response: {other:?}"),
+    };
+    let tablet_code = sas_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet pairing code");
+    assert_eq!(challenge.code, tablet_code);
+    let connected = match call(
+        &socket_path,
+        IpcRequest::ConfirmPair {
+            pairing_id: challenge.pairing_id,
+            accept: true,
+        },
+    ) {
+        IpcResponse::Connected(info) => info,
+        other => panic!("unexpected confirm response: {other:?}"),
+    };
+    assert_eq!(connected.transport, transport);
+    proceed_tx.send(()).expect("let tablet confirm");
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw pong and video");
+
+    wait_for(
+        || {
+            matches!(
+                call(&socket_path, IpcRequest::Status),
+                IpcResponse::Status(status) if status.state == ConnectionState::Idle
+            )
+        },
+        // The kernel buffers can hold around fifteen seconds of this
+        // compressible test pattern before the write blocks; without the write
+        // timeout the session would instead hang for the kernel's
+        // retransmission window, which is minutes.
+        Duration::from_secs(60),
+        "idle after the tablet stopped reading",
+    );
+
+    stall_tx.send(()).expect("release the stalled tablet");
+    match call(&socket_path, IpcRequest::Connect { target }) {
+        IpcResponse::Connected(info) => assert_eq!(info.transport, transport),
+        other => panic!("unexpected reconnect response: {other:?}"),
+    }
+    again_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw video after the timeout");
 
     assert_ok(call(&socket_path, IpcRequest::Disconnect));
     assert_ok(call(&socket_path, IpcRequest::Shutdown));

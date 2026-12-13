@@ -3124,6 +3124,7 @@ dependencies = [
  "libretab-encode",
  "libretab-proto",
  "libretab-simclient",
+ "socket2",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",

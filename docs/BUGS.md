@@ -82,8 +82,23 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-061 | fixed | tooling | all | The documented `just daemon -- --display evdi` style commands passed a literal `--` to the binary, which rejected it | this commit |
 | B-062 | fixed | android | Android | After a session ended, the waiting screen was transparent, so the last decoded frame stayed visible and a disconnected tablet looked like a stalled stream | this commit |
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
+| B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | this commit |
 
 ## Entries
+
+### B-064: A vanished Wi-Fi peer left the daemon "streaming" forever
+- Status: fixed
+- Area: daemon / session lifecycle
+- Platform: all (seen on Android over Wi-Fi; TCP-wide)
+- Found: 2026-12-13, on the Tab S6 Lite DHCP/network-loss test (`svc wifi disable` while streaming).
+- Steps to reproduce: stream over `wifi:<addr>`, turn the tablet's Wi-Fi off, and poll `libretab status`.
+- Expected: the daemon notices the dead peer after a few seconds, returns to idle and accepts a new connection.
+- Actual: `libretab status` kept reporting `streaming` (beyond 20 s) with the pipeline counters frozen; only `libretab disconnect` or a daemon restart recovered, and the stale mDNS row stayed listed meanwhile. B-063's reaper never ran because the session thread never ended.
+- Evidence: with the fix, `wifi disabled -> status idle` took 16.1 s on the tablet (log: `session ended err=video write failed: ... Resource temporarily unavailable (os error 11)`). Without the fix the new test is still `streaming` after 60 s, because the kernel keeps retransmitting for `tcp_retries2` (minutes).
+- Root cause: handshake timeouts were cleared to `None` before the session started, so a blocking `write` on a peer that vanished without a FIN (radio off, out of range, asleep) waited for the kernel's retransmission timeout. Until it expired nothing noticed the peer was gone.
+- Fix: this commit. The session socket gets a 5 s write timeout and TCP keepalive (10 s idle, 2 s interval) in `configure_session_socket`, replacing `clear_timeouts`. The read side stays blocking, so a quiet control channel is unaffected; a timed-out write ends the session, which B-063's reaper then collects. Keepalive covers a static screen with `duplicate_idle_frames = false`, where no writes would trip the timeout.
+- Regression test: `crates/libretab-daemon/tests/daemon_flow.rs::daemon_ends_a_session_when_the_peer_stops_reading` (a simulated tablet stops reading with a 4 KiB receive buffer so the host's buffers fill fast; the daemon must be idle within 60 s, then reconnect succeeds). Fails without the write timeout.
+- Notes: the bound is 5 s per write, not per frame budget: writes only block once the socket buffer is full, and video is dropped-oldest before that. The tablet side already ends its session on a receive error (`LinkController.receiveLoop` -> "Receive failed"); only the host hung. Follow-up: automatic re-dial after the timeout is still manual (`libretab connect`), tracked in R-018.
 
 ### B-063: A session that ended by itself was never reaped
 - Status: fixed

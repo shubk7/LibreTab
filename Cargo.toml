@@ -46,6 +46,8 @@ sha2 = "0.10"
 
 # mDNS/DNS-SD discovery for Wi-Fi tablets (ADR-0035). Apache-2.0 OR MIT.
 mdns-sd = "0.22"
+# TCP keepalive and buffer options for the session socket. MIT OR Apache-2.0.
+socket2 = "0.6"
 
 # Dashboard (Slint). ADR-0009; GPLv3-compatible licensing in deny.toml.
 slint = { version = "1.19", default-features = false, features = [

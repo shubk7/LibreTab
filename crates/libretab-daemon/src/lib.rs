@@ -38,15 +38,31 @@ use libretab_proto::messages::{
     Capabilities, DisplayMode, GoodbyeReason, Hello, InputCapabilities, MediaCapabilities, Message,
     PROTOCOL_VERSION, Pong,
 };
+use socket2::{SockRef, TcpKeepalive};
 
 #[cfg(feature = "ffmpeg")]
 use libretab_encode::FfmpegEncoder;
 
 /// How long a Noise handshake may take before the daemon gives up.
 ///
-/// The timeout is set on the ADB socket only for the handshake and cleared
-/// again before the session starts, so long video pauses are not affected.
+/// The timeout is set on the transport socket only for the handshake and
+/// replaced with the session timeouts before the session starts, so long video
+/// pauses are not affected.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a session write may block before the peer is treated as gone.
+///
+/// A Wi-Fi tablet can disappear without a FIN (radio off, out of range,
+/// asleep). The kernel then keeps retransmitting unacknowledged data for many
+/// minutes, so a blocking write stalls the session thread and `status` keeps
+/// claiming a live stream. Bounding the write lets the daemon end the session,
+/// reap it and accept a new connection (B-064).
+const SESSION_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// TCP keepalive for a session, covering the case where no video is being
+/// written (`duplicate_idle_frames = false` on a static screen).
+const SESSION_KEEPALIVE_IDLE: Duration = Duration::from_secs(10);
+const SESSION_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// How long the daemon waits for the display pipeline to open.
 pub const SESSION_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -487,9 +503,6 @@ impl Daemon {
                 return error_response(format!("pairing failed: {err}"));
             }
         };
-        if let Err(err) = clear_timeouts(&control) {
-            return error_response(format!("could not clear handshake timeout: {err}"));
-        }
 
         let id = self.next_pairing_id;
         self.next_pairing_id = self.next_pairing_id.wrapping_add(1);
@@ -593,9 +606,6 @@ impl Daemon {
             Ok(session) => session,
             Err(err) => return error_response(format!("reconnect failed: {err}")),
         };
-        if let Err(err) = clear_timeouts(&control) {
-            return error_response(format!("could not clear handshake timeout: {err}"));
-        }
 
         self.start_session(session, meta, peer.public_key, control)
     }
@@ -668,6 +678,9 @@ impl Daemon {
         peer_key: [u8; 32],
         control: TcpStream,
     ) -> IpcResponse {
+        if let Err(err) = configure_session_socket(&control) {
+            return error_response(format!("could not configure the session socket: {err}"));
+        }
         let reader_stream = match control.try_clone() {
             Ok(stream) => stream,
             Err(err) => return error_response(format!("could not clone session stream: {err}")),
@@ -1152,9 +1165,21 @@ fn set_handshake_timeouts(stream: &TcpStream) -> std::io::Result<()> {
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))
 }
 
-fn clear_timeouts(stream: &TcpStream) -> std::io::Result<()> {
+/// Timeouts and keepalive for a stream that is about to carry a session.
+///
+/// The read side stays blocking: the reader waits for control messages until
+/// the writer shuts the socket down. The write side is bounded so a peer that
+/// vanished (radio off, out of range) cannot pin the session thread inside a
+/// TCP write for the kernel's retransmission window (B-064). Keepalive covers
+/// a static screen with idle frames disabled, where no writes would trip the
+/// write timeout.
+fn configure_session_socket(stream: &TcpStream) -> std::io::Result<()> {
     stream.set_read_timeout(None)?;
-    stream.set_write_timeout(None)
+    stream.set_write_timeout(Some(SESSION_WRITE_TIMEOUT))?;
+    let keepalive = TcpKeepalive::new()
+        .with_time(SESSION_KEEPALIVE_IDLE)
+        .with_interval(SESSION_KEEPALIVE_INTERVAL);
+    SockRef::from(stream).set_tcp_keepalive(&keepalive)
 }
 
 /// The `Hello` the host sends inside its encrypted handshake message.

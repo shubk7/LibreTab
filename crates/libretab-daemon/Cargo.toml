@@ -25,6 +25,7 @@ libretab-core.workspace = true
 libretab-display.workspace = true
 libretab-encode = { workspace = true, default-features = false }
 libretab-proto.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
