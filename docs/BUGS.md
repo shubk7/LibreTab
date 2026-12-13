@@ -80,8 +80,22 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-059 | fixed | cli | Windows 11 | `libretabd --help` printed the Linux XDG socket and data-directory defaults on Windows | this commit |
 | B-060 | fixed | android | Android | The Wi-Fi listener's `ParcelFileDescriptor` wrapper could close the socket descriptor a second time when `dup` failed | this commit |
 | B-061 | fixed | tooling | all | The documented `just daemon -- --display evdi` style commands passed a literal `--` to the binary, which rejected it | this commit |
+| B-062 | fixed | android | Android | After a session ended, the waiting screen was transparent, so the last decoded frame stayed visible and a disconnected tablet looked like a stalled stream | this commit |
 
 ## Entries
+
+### B-062: The waiting screen showed the last decoded frame through it
+- Status: fixed
+- Area: android / UI
+- Platform: Android
+- Found: 2026-12-13, when the host daemon was killed during the Wi-Fi hardware test and the tablet kept showing the last mirrored desktop under the waiting text.
+- Steps to reproduce: stream to the tablet, then stop the host daemon (or close the link) without pressing Disconnect on the tablet.
+- Expected: the waiting screen is opaque and clearly says the session ended.
+- Actual: the SurfaceView keeps its last decoded frame, and the waiting Column had no backdrop, so the frozen desktop stayed visible behind "Disconnected" and "Pair new host".
+- Evidence: two screenshots taken minutes apart after the daemon was killed were pixel-identical, with the host's Spotify window still visible behind the status text.
+- Root cause: the video surface is mounted for the activity's lifetime (by design, to avoid recreating the decoder) and Compose draws above it; the idle branch only drew a transparent Column.
+- Fix: the idle branch fills the screen with `colorScheme.background`, covering the stale surface.
+- Regression test: none. The defect is in Compose layout over a SurfaceView and the Android tests are JVM-only; the change is declarative and the hardware check is a screenshot after the host stops.
 
 ### B-061: Documented `just` commands passed a literal `--` to the binary
 - Status: fixed

@@ -8,6 +8,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -139,7 +140,12 @@ fun MainScreen(link: LinkController) {
 
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                // The surface keeps the last decoded frame when a session ends,
+                // and Compose draws above it. Without an opaque backdrop the
+                // frozen desktop shows through and a disconnected tablet looks
+                // like a live (stalled) stream (B-062).
+                .background(MaterialTheme.colorScheme.background)
                 // targetSdk 35 draws edge-to-edge, so the header would sit
                 // under the clock without the status-bar inset (B-011).
                 .systemBarsPadding()
