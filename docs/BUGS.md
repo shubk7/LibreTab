@@ -79,8 +79,22 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-058 | fixed | ci | windows-latest | The Windows CI job looked for the driver toolset in VS 2022's `v170` directory, but `windows-latest` now installs VS 18, where the WDK 26100 extension does not register it | `8b59999` |
 | B-059 | fixed | cli | Windows 11 | `libretabd --help` printed the Linux XDG socket and data-directory defaults on Windows | this commit |
 | B-060 | fixed | android | Android | The Wi-Fi listener's `ParcelFileDescriptor` wrapper could close the socket descriptor a second time when `dup` failed | this commit |
+| B-061 | fixed | tooling | all | The documented `just daemon -- --display evdi` style commands passed a literal `--` to the binary, which rejected it | this commit |
 
 ## Entries
+
+### B-061: Documented `just` commands passed a literal `--` to the binary
+- Status: fixed
+- Area: tooling / docs
+- Platform: all
+- Found: 2026-12-13, while starting the daemon with the evdi backend for the Wi-Fi hardware test.
+- Steps to reproduce: `just daemon -- --display evdi`, exactly as `docs/DEVELOPMENT.md` and `packaging/evdi/README.md` showed it.
+- Expected: the daemon starts with the evdi backend.
+- Actual: `libretabd: unknown argument "--"` and exit status 1.
+- Evidence: the first evdi attempt printed `unknown argument "--"`; the same command without `--` started normally.
+- Root cause: for a recipe with `*args`, `just` passes every argument after the recipe name through, including a leading `--`; only `just`'s own options may precede the recipe name. The docs described the older "arguments after `--`" habit.
+- Fix: the docs pass arguments directly (`just daemon --display evdi`); `scripts/check-docs.sh` fails `just lint` if the pattern comes back.
+- Regression test: `just lint` runs `scripts/check-docs.sh`.
 
 ### B-060: A failed socket duplication could close the Wi-Fi descriptor twice
 - Status: fixed

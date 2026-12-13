@@ -52,7 +52,7 @@ Loading a kernel module needs root and is a deliberate step:
 
 ```
 sudo insmod target/evdi-patched/module/evdi.ko initial_device_count=1
-LD_LIBRARY_PATH=target/evdi-patched/library just daemon -- --display evdi
+LD_LIBRARY_PATH=target/evdi-patched/library just daemon --display evdi
 ```
 
 `libevdi` must come from the same source as the module; the ioctl ABI is

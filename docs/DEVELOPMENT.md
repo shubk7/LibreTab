@@ -72,7 +72,7 @@ Terminal 1, daemon (leave it running):
 
 ```
 just daemon                              # fake display: generated test pattern
-just daemon -- --display evdi            # real desktop: a second virtual monitor
+just daemon --display evdi               # real desktop: a second virtual monitor
                                          # (export LD_LIBRARY_PATH first, see below)
 ```
 
@@ -83,12 +83,12 @@ just cli status                          # daemon, session, paired tablets
 just cli devices                         # tablets visible over ADB and Wi-Fi
 just cli pair                            # show the code, press y when it matches
 just cli connect                         # start streaming to a paired tablet
-just cli -- --wifi 192.168.1.5:45123 pair  # pair over Wi-Fi using the address in the app
-just cli -- --wifi 192.168.1.5:45123 connect
+just cli --wifi 192.168.1.5:45123 pair     # pair over Wi-Fi using the address in the app
+just cli --wifi 192.168.1.5:45123 connect
 just cli disconnect
 just cli unpair "Galaxy Tab S6 Lite"
 just cli settings                        # bitrate and keyframe interval
-just cli -- settings --bitrate-mbps 25   # change one value; applies next session
+just cli settings --bitrate-mbps 25      # change one value; applies next session
 just cli shutdown                        # stop the daemon
 just cli doctor                          # check modules, permissions, ADB, store
 ```
@@ -97,7 +97,7 @@ Terminal 2 can instead run `just gui`: the dashboard shows the same daemon
 state, pairs a tablet from a list, and prints the six-digit code with
 Accept/Reject buttons. It refreshes once a second and works without a running
 daemon. It also puts a StatusNotifierItem in the tray (state, Open dashboard,
-Disconnect, Quit); `just gui -- --tray` starts hidden so it can be autostarted
+Disconnect, Quit); `just gui --tray` starts hidden so it can be autostarted
 with the session, and closing the window then hides it until Quit.
 
 `doctor` works without the daemon and changes nothing: it reports the session
@@ -125,14 +125,14 @@ is Noise-encrypted, so the network does not need to be trusted. A Wi-Fi
 reconnect needs the tablet's key before the handshake; the mDNS `fp` record
 supplies it. Without `fp` (manual address, discovery disabled) the daemon uses
 the key when exactly one tablet is paired and otherwise asks you to pair.
-`just daemon -- --no-wifi` turns discovery off entirely.
+`just daemon --no-wifi` turns discovery off entirely.
 
 A tablet that already trusts a different host key (reinstalled host, new
 `--data-dir`, or the test directory from a previous session) cannot be
 reconnected: the app shows **Host not trusted**. Tap **Pair new host** there
 and then `pair` again from the host.
 
-`just` passes trailing arguments through after `--`, for example `just cli -- --socket /tmp/libretab.sock status` or `just daemon -- --data-dir /tmp/libretab-data`.
+Arguments go directly after the recipe name; do not add `--` (with just 1.59 it becomes a literal argument the binary rejects). For example: `just cli --socket /tmp/libretab.sock status` or `just daemon --data-dir /tmp/libretab-data`.
 
 Use a release build for anything timing-related (`cargo build --release`, then
 run `./target/release/libretabd`), because debug builds encode far slower.
@@ -179,7 +179,7 @@ export LD_LIBRARY_PATH=$PWD/target/evdi-patched/library
 just evdi-test
 cargo run -p libretab-display --example evdi_capture -- 10 /tmp/frame.ppm
 just evdi-rate 15 2000x1200@60        # release build; prints the commit cadence
-just daemon -- --display evdi
+just daemon --display evdi
 ```
 
 `initial_device_count=1` pre-creates a node, because creating one at runtime needs root (`/sys/devices/evdi/add` is `0600 root:root`); systemd-logind then grants the seat user access to `/dev/dri/cardN`. The packaging decision for this is still open (R-013).

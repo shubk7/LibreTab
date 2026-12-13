@@ -47,6 +47,8 @@ lint:
     # Shell scripts are linted when shellcheck is installed; CI and dev
     # machines without it still pass.
     @if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/; fi
+    # Documented `just` invocations must work as written (B-061).
+    @bash scripts/check-docs.sh
     # Kotlin lint runs in `just android-test` (it needs the Android SDK/NDK).
 
 # Type-check Windows-only host code (no Windows linker needed)
