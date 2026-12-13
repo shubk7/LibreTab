@@ -281,6 +281,10 @@ struct SessionControl {
     stream: TcpStream,
     join: Option<JoinHandle<()>>,
     peer_key: [u8; 32],
+    /// Set by the session thread as its last action. A peer that simply goes
+    /// away ends the thread without any IPC request, so the handle has to be
+    /// reaped before the next request can start a new session (B-063).
+    done: Arc<AtomicBool>,
 }
 
 impl SessionControl {
@@ -327,6 +331,10 @@ impl Daemon {
     }
 
     fn dispatch(&mut self, request: IpcRequest) -> (IpcResponse, bool) {
+        // A session whose peer vanished (app killed, Wi-Fi lost) ends its
+        // thread but leaves `self.session` set. Reap it first so `status`,
+        // `pair` and `connect` all agree the daemon is idle (B-063).
+        self.reap_session();
         match request {
             IpcRequest::Status => (self.status(), false),
             IpcRequest::ListDevices => (self.list_devices(), false),
@@ -635,6 +643,24 @@ impl Daemon {
         shared.stats = None;
     }
 
+    /// Drop a `SessionControl` whose thread has already finished on its own.
+    ///
+    /// The session thread clears the shared state when it ends, but only an
+    /// explicit `disconnect`, shutdown or unpair used to take the handle. After
+    /// an app kill or a lost network, `status` therefore said idle while
+    /// `connect` and `pair` kept refusing with "already connected" until the
+    /// daemon restarted.
+    fn reap_session(&mut self) {
+        let ended = self
+            .session
+            .as_ref()
+            .is_some_and(|control| control.done.load(Ordering::Relaxed));
+        if ended {
+            tracing::debug!("reaping a session that ended on its own");
+            self.stop_session();
+        }
+    }
+
     fn start_session(
         &mut self,
         session: Session,
@@ -652,6 +678,7 @@ impl Daemon {
         };
 
         let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
         let (started_tx, started_rx) = mpsc::sync_channel(1);
         let session_peer_name = session.peer_hello().device_name.clone();
         let context = SessionContext {
@@ -669,6 +696,7 @@ impl Daemon {
             peer_key,
             shared: Arc::clone(&self.shared),
             stop: Arc::clone(&stop),
+            done: Arc::clone(&done),
             started: started_tx,
         };
 
@@ -694,6 +722,7 @@ impl Daemon {
                     stream: control,
                     join: Some(handle),
                     peer_key,
+                    done,
                 });
                 IpcResponse::Connected(info)
             }
@@ -851,6 +880,8 @@ struct SessionContext {
     peer_key: [u8; 32],
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
+    /// Set as the last action of the session thread; see `SessionControl`.
+    done: Arc<AtomicBool>,
     started: mpsc::SyncSender<Result<ActiveSessionInfo, String>>,
 }
 
@@ -884,6 +915,7 @@ fn run_session(context: SessionContext) {
         peer_key,
         shared,
         stop,
+        done,
         started,
     } = context;
     let capabilities = session.peer_hello().capabilities.clone();
@@ -1031,6 +1063,9 @@ fn run_session(context: SessionContext) {
             shared.last_error = Some(err);
         }
     }
+    // Last action: the daemon may reap the handle now. Set after the shared
+    // state so a reaped session never looks live again (B-063).
+    done.store(true, Ordering::Relaxed);
 }
 
 fn read_control_messages(

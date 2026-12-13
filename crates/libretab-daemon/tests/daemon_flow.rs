@@ -410,6 +410,53 @@ fn assert_ok(response: IpcResponse) {
     }
 }
 
+/// Signal readiness after the first Pong and video frame, then drop the
+/// session without a goodbye: the host sees the same abrupt end as a killed
+/// tablet app or a lost Wi-Fi link.
+fn run_tablet_session_until_ready(
+    mut session: Session,
+    host_public: &[u8; 32],
+    ready: &mpsc::Sender<()>,
+) {
+    assert_eq!(
+        session.peer_static(),
+        host_public,
+        "tablet must authenticate the host key"
+    );
+    session
+        .send_message(&Message::Ping(Ping {
+            nonce: 0xCAFE,
+            sent_us: 1,
+        }))
+        .expect("send ping");
+
+    let mut saw_pong = false;
+    let mut saw_video = false;
+    while let Ok(frame) = session.recv_frame() {
+        match frame.channel {
+            Channel::Control => match Message::decode(&frame.payload) {
+                Ok(Message::Pong(Pong { nonce, .. })) => {
+                    assert_eq!(nonce, 0xCAFE, "pong must echo the ping nonce");
+                    saw_pong = true;
+                }
+                Ok(Message::Goodbye(_)) => break,
+                Ok(_) => {}
+                Err(err) => panic!("tablet received an invalid control message: {err}"),
+            },
+            Channel::Video => {
+                assert!(!frame.payload.is_empty(), "video packet must not be empty");
+                saw_video = true;
+            }
+            _ => {}
+        }
+        if saw_pong && saw_video {
+            ready.send(()).expect("signal session ready");
+            break;
+        }
+    }
+    // Dropping `session` closes the socket without a Goodbye frame.
+}
+
 #[test]
 fn daemon_pairs_and_reconnects_over_wifi_tcp() {
     let dir = temp_dir("wifi");
@@ -553,6 +600,132 @@ fn daemon_pairs_and_reconnects_over_wifi_tcp() {
         .expect("tablet saw video after the Wi-Fi reconnect");
     assert_ok(call(&socket_path, IpcRequest::Disconnect));
 
+    assert_ok(call(&socket_path, IpcRequest::Shutdown));
+    daemon.join().expect("daemon thread");
+    tablet_thread.join().expect("tablet thread");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session that ends without an IPC `disconnect` (the tablet app was killed,
+/// Wi-Fi dropped, or the cable came out) must free the daemon to start a new
+/// one. `status` reported idle but `connect` used to answer "already connected"
+/// until the daemon restarted (B-063).
+#[test]
+fn daemon_reaps_a_session_that_ends_by_itself() {
+    let dir = temp_dir("reap");
+    let data_dir = dir.join("data");
+    let socket_path = dir.join("daemon.sock");
+
+    let config = DaemonConfig {
+        data_dir: data_dir.clone(),
+        socket_path: socket_path.clone(),
+        adb: AdbClient::new("127.0.0.1:1".parse().expect("literal address")),
+        wifi: false,
+        display: DisplayKind::Fake,
+    };
+    let daemon = thread::spawn(move || libretab_daemon::run(config).expect("daemon run"));
+
+    wait_for(
+        || socket_path.exists() && data_dir.join("host.key").exists(),
+        Duration::from_secs(10),
+        "daemon socket and host key",
+    );
+    let host_public = host_public_key(&data_dir.join("host.key"));
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the tablet listener");
+    let address = listener.local_addr().expect("tablet address");
+    let transport = format!("wifi:{address}");
+    let target = DeviceTarget::Wifi {
+        address: address.to_string(),
+    };
+
+    let tablet = Arc::new(
+        SimTablet::with_modes("Wi-Fi Tab", vec![tablet_mode()]).expect("simulated tablet"),
+    );
+    let (sas_tx, sas_rx) = mpsc::channel();
+    let (proceed_tx, proceed_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (again_tx, again_rx) = mpsc::channel();
+
+    let tablet_for_thread = Arc::clone(&tablet);
+    let tablet_thread = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("pairing connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("pairing timeout");
+        let pending = tablet_for_thread
+            .pair(Box::new(stream), libretab_core::Role::Responder)
+            .expect("tablet pair");
+        sas_tx
+            .send(pending.sas().as_string())
+            .expect("send tablet code");
+        proceed_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("user confirmed pairing");
+        run_tablet_session_until_ready(pending.confirm(), &host_public, &ready_tx);
+
+        // The socket is closed now. The host must notice on its own and let
+        // the stored peer reconnect.
+        let (stream, _) = listener.accept().expect("reconnect after the drop");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("reconnect timeout");
+        let session = tablet_for_thread
+            .reconnect(Box::new(stream), libretab_core::Role::Responder, None)
+            .expect("tablet reconnect");
+        run_tablet_session(session, &host_public, &again_tx);
+    });
+
+    let challenge = match call(
+        &socket_path,
+        IpcRequest::Pair {
+            target: target.clone(),
+        },
+    ) {
+        IpcResponse::PairChallenge(challenge) => challenge,
+        other => panic!("unexpected pair response: {other:?}"),
+    };
+    let tablet_code = sas_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet pairing code");
+    assert_eq!(challenge.code, tablet_code);
+    let connected = match call(
+        &socket_path,
+        IpcRequest::ConfirmPair {
+            pairing_id: challenge.pairing_id,
+            accept: true,
+        },
+    ) {
+        IpcResponse::Connected(info) => info,
+        other => panic!("unexpected confirm response: {other:?}"),
+    };
+    assert_eq!(connected.transport, transport);
+    proceed_tx.send(()).expect("let tablet confirm");
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw pong and video");
+
+    wait_for(
+        || {
+            matches!(
+                call(&socket_path, IpcRequest::Status),
+                IpcResponse::Status(status) if status.state == ConnectionState::Idle
+            )
+        },
+        Duration::from_secs(10),
+        "idle after the tablet vanished",
+    );
+
+    // Before the fix this answered "already connected; disconnect first".
+    match call(&socket_path, IpcRequest::Connect { target }) {
+        IpcResponse::Connected(info) => assert_eq!(info.transport, transport),
+        other => panic!("unexpected reconnect response: {other:?}"),
+    }
+    again_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("tablet saw video after the session was reaped");
+
+    assert_ok(call(&socket_path, IpcRequest::Disconnect));
     assert_ok(call(&socket_path, IpcRequest::Shutdown));
     daemon.join().expect("daemon thread");
     tablet_thread.join().expect("tablet thread");

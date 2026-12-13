@@ -81,8 +81,22 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-060 | fixed | android | Android | The Wi-Fi listener's `ParcelFileDescriptor` wrapper could close the socket descriptor a second time when `dup` failed | this commit |
 | B-061 | fixed | tooling | all | The documented `just daemon -- --display evdi` style commands passed a literal `--` to the binary, which rejected it | this commit |
 | B-062 | fixed | android | Android | After a session ended, the waiting screen was transparent, so the last decoded frame stayed visible and a disconnected tablet looked like a stalled stream | this commit |
+| B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 
 ## Entries
+
+### B-063: A session that ended by itself was never reaped
+- Status: fixed
+- Area: daemon / session lifecycle
+- Platform: all
+- Found: 2026-12-13, during the Wi-Fi hardware test after reinstalling the tablet app.
+- Steps to reproduce: start a stream, kill the tablet app (or lose the link) without an IPC `disconnect`, keep the daemon running, then run `libretab connect` again.
+- Expected: the daemon notices the session ended and starts a new one.
+- Actual: `libretab status` reported `idle`, but `connect` answered `already connected; disconnect first`, and `pair` answered `a session is active`; only `disconnect` or a daemon restart cleared it.
+- Evidence: reproduced live after `adb install` restarted the app and in the new `daemon_reaps_a_session_that_ends_by_itself` test, which fails with that exact message without the fix.
+- Root cause: the session thread cleared the shared connection state when it ended, but the `SessionControl` handle lived in the single-threaded IPC loop and was only taken by `disconnect`, `shutdown` or `unpair`.
+- Fix: the session thread sets a `done` flag as its last action and `Daemon::dispatch` reaps a finished session before handling any request.
+- Regression test: `crates/libretab-daemon/tests/daemon_flow.rs::daemon_reaps_a_session_that_ends_by_itself`.
 
 ### B-062: The waiting screen showed the last decoded frame through it
 - Status: fixed
