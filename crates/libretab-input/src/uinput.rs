@@ -4,10 +4,10 @@
 //! separate because libinput classifies a device by its capabilities — a device
 //! that can do both is treated as a tablet and its finger contacts are dropped.
 //!
-//! Both devices declare absolute axes spanning `0..=65535`, which the
-//! compositor spreads over the whole logical desktop. Tablet coordinates are
-//! therefore first projected into the virtual output's rectangle (see
-//! [`crate::layout`]) and then onto the desktop bounding box.
+//! Both devices declare absolute axes spanning `0..=65535`. The compositor
+//! spreads those over the output the device is assigned to, and both devices are
+//! assigned to the virtual output through KWin (see [`crate::kwin`]), so tablet
+//! coordinates are passed through unchanged (see [`crate::layout`]).
 //!
 //! `ABS_X`/`ABS_Y` must carry a non-zero resolution: libinput ignores a tablet
 //! without it ("missing tablet capabilities: resolution"), which is why the
@@ -27,6 +27,7 @@ use libretab_proto::input::{
     InputEvent as ProtoInputEvent, PenEvent, PenPhase, PenTool, TouchEvent, TouchPhase, TouchPoint,
 };
 
+use crate::kwin::{self, DeviceId};
 use crate::layout::{LayoutError, OutputGeometry, OutputMapping};
 use crate::{InputError, InputSink};
 
@@ -55,6 +56,28 @@ pub const PEN_DEVICE_NAME: &str = "LibreTab pen";
 /// The touchscreen device's name in the compositor.
 pub const TOUCH_DEVICE_NAME: &str = "LibreTab touchscreen";
 
+/// The vendor id of both synthetic devices.
+///
+/// `0x1234` is the sample vendor the kernel docs use, so `libinput list-devices`
+/// makes it obvious these are not real hardware. The compositor's per-device
+/// settings are keyed by vendor and product, which is why the values are public.
+pub const DEVICE_VENDOR: u16 = 0x1234;
+
+/// The pen tablet's product id.
+pub const PEN_PRODUCT: u16 = 0x0002;
+
+/// The touchscreen's product id.
+pub const TOUCH_PRODUCT: u16 = 0x0001;
+
+/// Both devices, as the compositor needs to identify them.
+#[must_use]
+pub fn device_ids() -> [DeviceId; 2] {
+    [
+        DeviceId::new(PEN_DEVICE_NAME, DEVICE_VENDOR, PEN_PRODUCT),
+        DeviceId::new(TOUCH_DEVICE_NAME, DEVICE_VENDOR, TOUCH_PRODUCT),
+    ]
+}
+
 /// A uinput-backed [`InputSink`] with one pen tablet and one touchscreen.
 #[derive(Debug)]
 pub struct UinputSink {
@@ -62,12 +85,16 @@ pub struct UinputSink {
     touch: VirtualDevice,
     mapping: OutputMapping,
     last_refresh: Instant,
+    /// Whether both devices have been assigned to the output.
+    assigned: bool,
+    /// Whether a failed assignment has already been reported at warn level.
+    warned: bool,
     pen_encoder: PenEncoder,
     touch_encoder: TouchEncoder,
 }
 
 impl UinputSink {
-    /// Create both devices and read the output's position.
+    /// Create both devices and assign them to the mapping's output.
     ///
     /// # Errors
     /// Fails when `/dev/uinput` cannot be opened (missing permission or module)
@@ -76,14 +103,21 @@ impl UinputSink {
     pub fn open(mapping: OutputMapping) -> Result<Self, InputError> {
         let pen = build_pen_device().map_err(|err| device_error("pen", err))?;
         let touch = build_touch_device().map_err(|err| device_error("touchscreen", err))?;
-        Ok(Self {
+        let mut sink = Self {
             pen,
             touch,
             mapping,
             last_refresh: Instant::now(),
+            assigned: false,
+            warned: false,
             pen_encoder: PenEncoder::default(),
             touch_encoder: TouchEncoder::default(),
-        })
+        };
+        // The output is usually still missing at this point (the daemon creates
+        // the devices before the compositor enables evdi), so a failure here is
+        // expected; `map_point` retries once the layout shows the output.
+        sink.assign_devices();
+        Ok(sink)
     }
 
     /// Re-read the compositor layout, for example when a screen is plugged in.
@@ -106,12 +140,70 @@ impl UinputSink {
         &self.mapping.output
     }
 
+    /// Tell the compositor that both devices belong to the virtual output.
+    ///
+    /// KWin assigns every tablet and touchscreen to one output (B-066), and the
+    /// assignment only works once the output exists, so this runs again on every
+    /// layout refresh. A failure is logged rather than returned: input may still
+    /// reach the active output, and the session must not lose its stream.
+    fn assign_devices(&mut self) {
+        if !self.mapping.is_available() {
+            return;
+        }
+        match kwin::assign_to_output(&self.mapping.output, &device_ids()) {
+            Ok(2) => {
+                if !self.assigned {
+                    tracing::info!(
+                        output = self.mapping.output,
+                        "input devices assigned to the virtual output"
+                    );
+                }
+                self.assigned = true;
+            }
+            Ok(assigned) => {
+                tracing::debug!(
+                    assigned,
+                    expected = 2,
+                    output = self.mapping.output,
+                    "not every input device is known to the compositor yet"
+                );
+                self.assigned = false;
+            }
+            Err(err) => {
+                self.assigned = false;
+                // Once per session at warn level, then at debug: a compositor
+                // without the interface (not KWin) would otherwise log every
+                // attempt forever.
+                if self.warned {
+                    tracing::debug!(%err, "could not assign the input devices again");
+                } else {
+                    self.warned = true;
+                    tracing::warn!(
+                        %err,
+                        "could not assign the input devices to the virtual output; \
+                         touch and pen may land on another screen"
+                    );
+                }
+            }
+        }
+    }
+
     /// Map one tablet point, re-reading the layout when it goes stale or when
     /// a mapping fails.
     fn map_point(&mut self, x: u16, y: u16) -> Result<(u16, u16), InputError> {
-        if self.last_refresh.elapsed() >= LAYOUT_REFRESH {
+        // Re-read the layout on a timer, and retry faster while the devices are
+        // not assigned: the compositor may not have registered them yet when
+        // they were just created, and an unassigned device follows the active
+        // output, so the first contact would otherwise land on the wrong screen.
+        let stale = self.last_refresh.elapsed() >= LAYOUT_REFRESH;
+        let unassigned = !self.assigned && self.last_refresh.elapsed() >= LAYOUT_RETRY;
+        if stale || unassigned {
             self.last_refresh = Instant::now();
-            let _ = self.mapping.refresh();
+            if self.mapping.refresh().is_ok() {
+                // Outputs can come back with a new UUID, which drops the
+                // devices' assignment; re-assert it while the layout is fresh.
+                self.assign_devices();
+            }
         }
         match self.mapping.map(x, y) {
             Ok(point) => Ok(point),
@@ -120,7 +212,9 @@ impl UinputSink {
                 // not turn every event into a D-Bus round trip.
                 if self.last_refresh.elapsed() >= LAYOUT_RETRY {
                     self.last_refresh = Instant::now();
-                    let _ = self.mapping.refresh();
+                    if self.mapping.refresh().is_ok() {
+                        self.assign_devices();
+                    }
                     if let Ok(point) = self.mapping.map(x, y) {
                         return Ok(point);
                     }
@@ -157,7 +251,7 @@ fn build_pen_device() -> io::Result<VirtualDevice> {
 
     let builder = VirtualDevice::builder()?
         .name(PEN_DEVICE_NAME)
-        .input_id(input_id(0x0002))
+        .input_id(input_id(PEN_PRODUCT))
         .with_keys(&keys)?
         .with_properties(&props)?
         .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X, 0, 65_535, AXIS_RESOLUTION))?
@@ -178,7 +272,7 @@ fn build_touch_device() -> io::Result<VirtualDevice> {
 
     VirtualDevice::builder()?
         .name(TOUCH_DEVICE_NAME)
-        .input_id(input_id(0x0001))
+        .input_id(input_id(TOUCH_PRODUCT))
         .with_keys(&keys)?
         .with_properties(&props)?
         .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X, 0, 65_535, AXIS_RESOLUTION))?
@@ -207,7 +301,7 @@ fn build_touch_device() -> io::Result<VirtualDevice> {
 /// `BUS_VIRTUAL` plus the sample vendor/product the kernel docs use makes it
 /// obvious in `libinput list-devices` that these are not real hardware.
 fn input_id(product: u16) -> InputId {
-    InputId::new(BusType::BUS_VIRTUAL, 0x1234, product, 0x0001)
+    InputId::new(BusType::BUS_VIRTUAL, DEVICE_VENDOR, product, 0x0001)
 }
 
 impl InputSink for UinputSink {
@@ -437,7 +531,7 @@ fn absolute(code: AbsoluteAxisCode, value: impl Into<i32>) -> RawInputEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::DesktopLayout;
+    use crate::layout::{DesktopLayout, Screen};
 
     fn pen(phase: PenPhase, x: u16, y: u16) -> PenEvent {
         PenEvent {
@@ -673,35 +767,52 @@ mod tests {
     }
 
     #[test]
-    fn fallback_geometry_maps_corners_and_centre() {
+    fn the_devices_are_identified_by_name_and_product() {
+        let ids = device_ids();
+        assert_eq!(ids[0].name, PEN_DEVICE_NAME);
+        assert_eq!(ids[0].product, PEN_PRODUCT);
+        assert_eq!(ids[1].name, TOUCH_DEVICE_NAME);
+        assert_eq!(ids[1].product, TOUCH_PRODUCT);
+        assert!(ids.iter().all(|id| id.vendor == DEVICE_VENDOR));
+    }
+
+    #[test]
+    fn coordinates_pass_through_when_the_output_is_enabled() {
         let mapping = OutputMapping::from_layout(
             "DVI-I-1",
-            Some(OutputGeometry {
-                x: 0,
-                y: 0,
-                width: 2000,
-                height: 1200,
-            }),
             DesktopLayout {
-                screens: Vec::new(),
+                screens: vec![Screen {
+                    name: "DVI-I-1".to_owned(),
+                    enabled: true,
+                    geometry: OutputGeometry {
+                        x: 1746,
+                        y: 0,
+                        width: 2000,
+                        height: 1200,
+                    },
+                }],
             },
         );
         assert_eq!(mapping.map(0, 0).expect("map"), (0, 0));
         assert_eq!(mapping.map(65_535, 65_535).expect("map"), (65_535, 65_535));
-        let (x, y) = mapping.map(32_767, 32_767).expect("map");
-        // Two roundings on the fallback path (tablet -> output pixel ->
-        // absolute axis) can shift a point by under one output pixel.
-        assert!((x as i32 - 32_767).abs() <= 64, "x was {x}");
-        assert!((y as i32 - 32_767).abs() <= 64, "y was {y}");
+        assert_eq!(mapping.map(32_767, 32_767).expect("map"), (32_767, 32_767));
     }
 
     #[test]
-    fn mapping_without_layout_or_fallback_is_an_error() {
+    fn a_disabled_output_is_a_mapping_error() {
         let mapping = OutputMapping::from_layout(
             "DVI-I-1",
-            None,
             DesktopLayout {
-                screens: Vec::new(),
+                screens: vec![Screen {
+                    name: "DVI-I-1".to_owned(),
+                    enabled: false,
+                    geometry: OutputGeometry {
+                        x: 1746,
+                        y: 0,
+                        width: 2000,
+                        height: 1200,
+                    },
+                }],
             },
         );
         assert!(matches!(mapping.map(0, 0), Err(InputError::Geometry(_))));

@@ -103,6 +103,7 @@ fn collect(socket: &Path) -> Vec<Check> {
         libevdi_check(),
         drm_check(Path::new("/dev/dri")),
         uinput_check(Path::new("/dev/uinput")),
+        input_control_check(),
         store_check(),
         settings_check(data_dir.as_deref().ok()),
         daemon_check(socket),
@@ -289,6 +290,62 @@ fn display_helper_check() -> Check {
             format!("running but the frame ring query failed: {err}"),
         ),
     }
+}
+
+/// Touch and pen injection needs to reach the compositor's device settings.
+///
+/// The synthetic devices have to be assigned to the virtual output before they
+/// can land on it, which happens over KWin's D-Bus interface (ADR-0036) using
+/// `kscreen-doctor` for the layout and `busctl` for the call. Both are warnings:
+/// video streaming works without input.
+#[cfg(unix)]
+fn input_control_check() -> Check {
+    for tool in ["kscreen-doctor", "busctl"] {
+        if !in_path(tool) {
+            return Check::warn(
+                "input (compositor)",
+                format!(
+                    "{tool} is not installed; touch and pen need it to find the virtual output"
+                ),
+            );
+        }
+    }
+    let query = std::process::Command::new("busctl")
+        .args([
+            "--user",
+            "get-property",
+            "org.kde.KWin",
+            "/org/kde/KWin/InputDevice",
+            "org.kde.KWin.InputDeviceManager",
+            "devicesSysNames",
+        ])
+        .output();
+    match query {
+        Ok(output) if output.status.success() => Check::ok(
+            "input (compositor)",
+            "KWin exposes its input devices; touch and pen can be assigned to the virtual output",
+        ),
+        Ok(_) => Check::warn(
+            "input (compositor)",
+            "KWin did not answer on the session bus; touch and pen follow the active output or the internal panel",
+        ),
+        Err(err) => Check::warn(
+            "input (compositor)",
+            format!("the session bus is unavailable: {err}"),
+        ),
+    }
+}
+
+/// Whether `tool` can be found in `PATH`.
+///
+/// Used instead of running the tool: `kscreen-doctor` has no `--version`, and a
+/// check must not start a compositor query with side effects.
+#[cfg(unix)]
+fn in_path(tool: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| dir.join(tool).is_file())
 }
 
 /// Touch and pen injection needs write access to `/dev/uinput`.

@@ -3,17 +3,21 @@
 //! The tablet sends [`InputEvent`]s with normalized coordinates over the
 //! session's input channel; this crate maps them onto the virtual output and
 //! injects them. The public surface is the [`InputSink`] trait so the daemon can
-//! be tested without a real device, plus the Linux uinput and layout helpers.
+//! be tested without a real device, plus the Linux uinput, layout and KWin
+//! helpers.
 //!
-//! Platform notes: Linux creates uinput devices, and an absolute device spans
-//! the whole logical desktop, so [`layout`] tells us where the virtual output
-//! sits. Windows injects synthetic pointers through the elevated display helper
-//! (see `docs/PROTOCOL.md` and ADR-0036).
+//! Platform notes: Linux creates uinput devices and assigns them to the virtual
+//! output through KWin, because a compositor binds each tablet/touchscreen to one
+//! output ([`kwin`], [`layout`]). Windows injects synthetic pointers through the
+//! elevated display helper (see `docs/PROTOCOL.md` and ADR-0036).
 
 use libretab_proto::input::InputEvent;
 use thiserror::Error;
 
 pub mod layout;
+
+#[cfg(all(target_os = "linux", feature = "uinput"))]
+pub mod kwin;
 
 #[cfg(all(target_os = "linux", feature = "uinput"))]
 pub mod uinput;

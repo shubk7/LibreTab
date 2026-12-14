@@ -91,6 +91,28 @@ laptop's `eDP-1` at `0,0 1746x1091`):
   device `ID_INPUT_TOUCHSCREEN`, both get `ID_INPUT_WIDTH_MM=655` from the
   100 units/mm resolution, and the journal has no libinput complaint.
 
-Recommendation update: read `kscreen-doctor --json`, keep the configured
-fallback for compositors without it, and verify that the pointer lands on the
-virtual output during a real tablet session.
+Recommendation update: read `kscreen-doctor --json` to know whether the output is enabled, but do not project coordinates into it — KWin binds each tablet and touchscreen to one output (B-066).
+
+## Update 2026-12-14: the assignment mechanism
+
+KWin does not span absolute devices over the desktop, but it does export one
+D-Bus object per input device:
+
+- `busctl --user tree org.kde.KWin` lists `/org/kde/KWin/InputDevice/<sysname>`
+  (for example `event30`), each on `org.kde.KWin.InputDevice`, with readable
+  `name`, `vendor`, `product` and a writable `outputName`.
+- `busctl --user set-property org.kde.KWin /org/kde/KWin/InputDevice/event30
+  org.kde.KWin.InputDevice outputName s DVI-I-1` applies immediately and KWin
+  writes `OutputName` plus the output UUID into `kcminputrc` itself. Setting it
+  on both the pen and the touchscreen made a tap switch
+  `org.kde.KWin.activeOutputName` from `eDP-1` to `DVI-I-1`.
+- The `kcminputrc` route from the provisional recommendation does **not** work:
+  with `[Libinput][4660][5678][...] Enabled=false` written at runtime, neither
+  `KGlobalSettings.notifyChange(3, 0)` nor `org.kde.KWin.reconfigure` made KWin
+  re-read the file. Repeat the file-based idea only with a KWin restart in the
+  loop, which is not something a session can require.
+
+The crate now assigns by name/vendor/product (`crates/libretab-input/src/kwin.rs`)
+and passes coordinates through; the layout query only gates injection on the
+output existing. The mechanism belongs to KWin, so another compositor falls back
+to the active-output/internal-panel behaviour with a logged warning.

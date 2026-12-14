@@ -1102,7 +1102,7 @@ fn run_session(context: SessionContext) {
 fn open_input_sink(display: DisplayKind) -> Box<dyn InputSink> {
     #[cfg(target_os = "linux")]
     if display == DisplayKind::Evdi {
-        let mapping = OutputMapping::new(EVDI_OUTPUT_NAME, None);
+        let mapping = OutputMapping::new(EVDI_OUTPUT_NAME);
         match UinputSink::open(mapping) {
             Ok(sink) => {
                 if let Some(geometry) = sink.geometry() {
@@ -1112,7 +1112,7 @@ fn open_input_sink(display: DisplayKind) -> Box<dyn InputSink> {
                         y = geometry.y,
                         width = geometry.width,
                         height = geometry.height,
-                        "input devices ready"
+                        "input devices ready, assigned to the virtual output"
                     );
                 } else {
                     tracing::warn!(

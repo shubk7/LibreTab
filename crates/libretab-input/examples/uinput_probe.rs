@@ -41,7 +41,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "usage: uinput_probe [--output NAME] [--gesture] [--pen-only] [--touch-only] [--hold SECONDS]"
+            "usage: uinput_probe [--output NAME] [--gesture] [--pen-only] [--touch-only] [--at X,Y] [--delay SECONDS] [--hold SECONDS]"
         );
         return;
     }
@@ -51,6 +51,14 @@ fn main() {
     // plain gesture cannot tell which of them moved the pointer).
     let pen_only = args.iter().any(|arg| arg == "--pen-only");
     let touch_only = args.iter().any(|arg| arg == "--touch-only");
+    // Wait before injecting, so a human can look at the freshly created devices
+    // (or assign them to an output) while they exist.
+    let delay = args
+        .iter()
+        .position(|arg| arg == "--delay")
+        .and_then(|index| args.get(index + 1))
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
     // A single pen tap at one raw 0..=65535 point, to calibrate where the
     // compositor puts absolute coordinates.
     let at = args
@@ -75,9 +83,9 @@ fn main() {
         .cloned()
         .unwrap_or_else(|| libretab_input::layout::EVDI_OUTPUT_NAME.to_owned());
 
-    // No configured fallback: this probe is about what the compositor says, so
-    // a missing rectangle should show up as a mapping error rather than a guess.
-    let mapping = OutputMapping::new(output.clone(), None);
+    // The probe is about what the compositor says, so a missing output shows up
+    // as a mapping error instead of a guess.
+    let mapping = OutputMapping::new(output.clone());
     println!("output: {output}");
     match mapping.geometry() {
         Some(geometry) => println!(
@@ -97,6 +105,11 @@ fn main() {
         }
     };
     println!("created \"{PEN_DEVICE_NAME}\" and \"{TOUCH_DEVICE_NAME}\"");
+
+    if delay > 0 {
+        println!("injecting in {delay} s");
+        std::thread::sleep(std::time::Duration::from_secs(delay));
+    }
 
     if !gesture {
         println!("no events injected; re-run with --gesture to draw and tap");

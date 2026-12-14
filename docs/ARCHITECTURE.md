@@ -89,7 +89,7 @@ v0 converts BGRA or RGBA to limited-range BT.709 4:2:0 YUV in Rust (not swscale)
 
 ### Input (`libretab-input`)
 - The transport is one `InputFrame` per `MotionEvent` batch on the input channel, with normalized coordinates and pressure, tilt X/Y in hundredths of a degree, hover distance, tool and button bits (ADR-0036, `docs/PROTOCOL.md`).
-- Linux: two uinput devices (a pen tablet and a touchscreen), because libinput classifies a device by its capabilities. Absolute coordinates span the logical desktop, so a point is projected into the virtual output's rectangle first; `kscreen-doctor --json` supplies the geometry, with a configured fallback. `InputSink` keeps the encoders testable without a device.
+- Linux: two uinput devices (a pen tablet and a touchscreen), because libinput classifies a device by its capabilities. KWin binds each tablet and touchscreen to one output, so the daemon assigns both devices to the virtual output through KWin's D-Bus device interface (B-066); tablet coordinates are then passed straight through. `kscreen-doctor --json` is read only to tell whether the output is enabled. `InputSink` keeps the encoders testable without a device.
 - Windows: `InjectSyntheticPointerInput` through the elevated `libretab-display-host`, so pen pressure, tilt and buttons work from day one (not implemented yet).
 
 ### Media (`libretab-media`)
