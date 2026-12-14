@@ -74,3 +74,23 @@ For question 3, two candidate mechanisms were examined on the running session:
 - The package still needs a udev rule (or `uaccess`) for `/dev/uinput` on
   systems without the ACL; that is a maintainer decision because it is a udev
   change.
+
+## Update 2026-12-14: output mapping answered
+
+With two outputs enabled (evdi `DVI-I-1` at `1746,0 2000x1200` next to the
+laptop's `eDP-1` at `0,0 1746x1091`):
+
+- `kscreen-doctor --json` **does** carry positions in this kscreen version:
+  `pos {x, y}`, `size {width, height}` (already scale-adjusted) and `scale`
+  per output. The note in result 3 is wrong.
+- KWin's `supportInformation` prints the primary output's `Geometry` and
+  `Scale` for every screen — name and refresh rate are per screen, geometry
+  and scale are not — so it cannot be used for a second output (B-065).
+- `just input-probe` reads the correct rectangle from the JSON, and the kernel
+  accepts both devices: udev tags the pen `ID_INPUT_TABLET` and the other
+  device `ID_INPUT_TOUCHSCREEN`, both get `ID_INPUT_WIDTH_MM=655` from the
+  100 units/mm resolution, and the journal has no libinput complaint.
+
+Recommendation update: read `kscreen-doctor --json`, keep the configured
+fallback for compositors without it, and verify that the pointer lands on the
+virtual output during a real tablet session.

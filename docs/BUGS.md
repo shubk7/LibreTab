@@ -83,8 +83,24 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-062 | fixed | android | Android | After a session ended, the waiting screen was transparent, so the last decoded frame stayed visible and a disconnected tablet looked like a stalled stream | this commit |
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | this commit |
+| B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | this commit |
 
 ## Entries
+
+### B-065: Input mapping trusted KWin's per-screen geometry, which is wrong for a second output
+
+- Status: fixed
+- Area: input
+- Platform: Linux (KDE), KWin and Plasma 6.8.3, two outputs (eDP-1 plus the evdi `DVI-I-1`)
+- Found: 2026-12-14, hardware validation of M4 with `just input-probe` and the evdi output enabled next to the laptop panel.
+- Steps to reproduce: load the evdi module, run `just input-probe` with two outputs enabled, and compare the rectangle it reports with `kscreen-doctor -o`.
+- Expected: `DVI-I-1` maps to its own rectangle, `1746,0 2000x1200`.
+- Actual: the mapping reported `DVI-I-1` at `0,0 1745x1091` — the laptop panel's rectangle. Both screens ended up with the primary's geometry, so every tablet contact would have been projected into the primary output.
+- Evidence: `gdbus call ... org.kde.KWin.supportInformation` prints `Geometry: 0,0,1745x1091` and `Scale: 1.1` for *both* `eDP-1` and `DVI-I-1`, while name and refresh rate differ per screen and `kscreen-doctor --json` reports the real layout (`DVI-I-1` `pos 1746,0`, `size 2000x1200`, `scale 1`; `eDP-1` `pos 0,0`, `size 1746x1091`, `scale 1.1`). After the fix the probe prints `geometry: x=1746 y=0 2000x1200`.
+- Root cause: KWin 6.8.3 prints the primary output's `Geometry` and `Scale` on every screen's block of `supportInformation`; only the name and refresh rate are per screen. `layout::query_screens` had been built on that text because spike S11 claimed `kscreen-doctor --json` has modes but no positions — that is wrong for this kscreen version; the JSON has `pos` and `size` per output.
+- Fix: `query_screens` now runs `kscreen-doctor --json` and reads `pos`/`size` per output (`serde_json` added to `libretab-input`); the KWin text parser and the `gdbus`/`qdbus` fallbacks are gone, so a missing `kscreen-doctor` falls back to the configured rectangle instead of silently misplacing input.
+- Regression test: `crates/libretab-input/src/layout.rs::tests::the_second_output_maps_into_the_desktop_bounding_box` (a real two-output document must keep the laptop panel and the virtual output disjoint), plus `parses_every_output_with_its_position`, `a_warning_before_the_document_is_skipped` and `an_unknown_schema_is_an_error_not_a_guess`.
+- Notes: the geometry source is verified against the real compositor; whether the injected pointer lands on the virtual output is still unverified end to end (it needs the tablet session, or `libinput debug-events` as root, to observe). Upstream candidate: the KWin `supportInformation` geometry line, if it is not intentional.
 
 ### B-064: A vanished Wi-Fi peer left the daemon "streaming" forever
 - Status: fixed

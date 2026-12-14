@@ -2,16 +2,21 @@
 //!
 //! An absolute pointing device spans the whole logical desktop, not one
 //! monitor, so the host has to know where the evdi output sits and scale the
-//! tablet's normalized coordinates into that rectangle. KWin publishes the
-//! layout as text in `org.kde.KWin` `supportInformation`; there is no D-Bus
-//! object that returns output geometry (spike S11).
+//! tablet's normalized coordinates into that rectangle.
 //!
-//! The parser below is deliberately tolerant: it ignores lines it does not
-//! understand and only needs `Name:` and `Geometry:` per screen. Callers fall
-//! back to a configured rectangle when the query fails.
+//! The layout comes from `kscreen-doctor --json`, which reports every output's
+//! position and logical size. KWin's `org.kde.KWin` `supportInformation` looks
+//! like the obvious source, but on KWin 6.8.3 it reports the primary output's
+//! rectangle for *every* screen, so a second output maps to the wrong place
+//! (B-065). Do not go back to it without re-checking two outputs.
+//!
+//! The parser is deliberately tolerant: unknown fields are ignored and a
+//! warning printed before the JSON document is skipped. Callers fall back to a
+//! configured rectangle when the query fails.
 
 use std::process::Command;
 
+use serde::Deserialize;
 use thiserror::Error;
 
 /// The evdi connector's name in the compositor.
@@ -178,6 +183,10 @@ impl OutputMapping {
 
     /// Re-read the layout. A failed query keeps the previous one.
     ///
+    /// Starting `kscreen-doctor` costs about 25 ms on the dev machine. That is
+    /// fine at the 30 s refresh (and the 2 s retry after a failed map), and it
+    /// runs on the session reader thread, which never sits on the video path.
+    ///
     /// # Errors
     /// Returns the query error; the mapping stays usable.
     pub fn refresh(&mut self) -> Result<(), LayoutError> {
@@ -250,12 +259,9 @@ fn absolute_axis(value: i32, origin: i32, size: u32) -> u16 {
 /// Why the layout could not be read.
 #[derive(Debug, Error)]
 pub enum LayoutError {
-    /// No supported query tool could be run.
+    /// `kscreen-doctor` could not be run.
     #[error("no compositor layout query is available: {0}")]
     Unavailable(String),
-    /// The query ran but the output was not in its answer.
-    #[error("output {0} is not in the compositor layout")]
-    Missing(String),
     /// The query produced text without any screen geometry.
     #[error("could not parse the compositor layout")]
     Parse,
@@ -264,242 +270,241 @@ pub enum LayoutError {
 /// Read the logical layout from the running compositor.
 ///
 /// # Errors
-/// Fails when neither query tool works or the answer has no screens.
+/// Fails when `kscreen-doctor` is missing or cannot describe any output.
 pub fn query_screens() -> Result<Vec<Screen>, LayoutError> {
-    let mut last_error = String::from("tried gdbus and qdbus6");
-    // gdbus ships with glib and is present on nearly every desktop; qdbus6
-    // comes with Qt tools and is the native KDE path.
-    if let Ok(output) = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.kde.KWin",
-            "--object-path",
-            "/KWin",
-            "--method",
-            "org.kde.KWin.supportInformation",
-        ])
+    let output = Command::new("kscreen-doctor")
+        .arg("--json")
         .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if let Some(unquoted) = unquote_gvariant(&text) {
-                let screens = parse_screens(&unquoted);
-                if !screens.is_empty() {
-                    return Ok(screens);
-                }
-            }
-            last_error = "gdbus returned no screens".to_owned();
-        } else {
-            last_error = format!(
-                "gdbus failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
+        .map_err(|err| LayoutError::Unavailable(format!("could not run kscreen-doctor: {err}")))?;
+    if !output.status.success() {
+        return Err(LayoutError::Unavailable(format!(
+            "kscreen-doctor failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
-    for tool in ["qdbus6", "qdbus"] {
-        if let Ok(output) = Command::new(tool)
-            .args(["org.kde.KWin", "/KWin", "supportInformation"])
-            .output()
-        {
-            if output.status.success() {
-                let screens = parse_screens(&String::from_utf8_lossy(&output.stdout));
-                if !screens.is_empty() {
-                    return Ok(screens);
-                }
-                last_error = format!("{tool} returned no screens");
-            }
-        }
+    let screens = parse_kscreen_json(&String::from_utf8_lossy(&output.stdout))?;
+    if screens.is_empty() {
+        return Err(LayoutError::Unavailable(
+            "kscreen-doctor listed no outputs".to_owned(),
+        ));
     }
-    Err(LayoutError::Unavailable(last_error))
+    Ok(screens)
 }
 
-/// Find one screen by connector name.
+/// One output as `kscreen-doctor --json` reports it.
+///
+/// Only the fields the mapping needs are modelled; everything else is ignored,
+/// so a kscreen update that adds fields does not break input.
+#[derive(Debug, Deserialize)]
+struct KscreenDocument {
+    outputs: Vec<KscreenOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KscreenOutput {
+    name: String,
+    /// Missing in an unexpected schema; treat it as disabled rather than
+    /// guessing, so the configured fallback takes over.
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    pos: KscreenPoint,
+    #[serde(default)]
+    size: KscreenSize,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct KscreenPoint {
+    #[serde(default)]
+    x: i32,
+    #[serde(default)]
+    y: i32,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct KscreenSize {
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+}
+
+/// Parse `kscreen-doctor --json` into screens.
+///
+/// The document is one object with an `outputs` array; each output carries
+/// `name`, `enabled`, `pos {x, y}` and `size {width, height}` in logical
+/// pixels, so the scale factor needs no extra arithmetic here.
 ///
 /// # Errors
-/// See [`query_screens`]; additionally [`LayoutError::Missing`] when the screen
-/// is not listed or is disabled.
-pub fn find_screen(name: &str) -> Result<Screen, LayoutError> {
-    let screens = query_screens()?;
-    screens
+/// Fails when the text contains no JSON object or the object does not match
+/// the schema above.
+pub fn parse_kscreen_json(text: &str) -> Result<Vec<Screen>, LayoutError> {
+    // kscreen-doctor may print a warning before the document, so start at the
+    // first '{' instead of requiring the whole stdout to be JSON.
+    let start = text.find('{').ok_or(LayoutError::Parse)?;
+    let document: KscreenDocument =
+        serde_json::from_str(&text[start..]).map_err(|_| LayoutError::Parse)?;
+    Ok(document
+        .outputs
         .into_iter()
-        .find(|screen| screen.name == name && screen.enabled)
-        .ok_or_else(|| LayoutError::Missing(name.to_owned()))
-}
-
-/// Parse KWin's `supportInformation` text into screens.
-///
-/// The format is a block per screen:
-///
-/// ```text
-/// Screen 0:
-/// ---------
-/// Name: DVI-I-1
-/// Enabled: 1
-/// Geometry: 1745,0,2000x1200
-/// Scale: 1.1
-/// ```
-#[must_use]
-pub fn parse_screens(text: &str) -> Vec<Screen> {
-    let mut screens = Vec::new();
-    let mut name: Option<String> = None;
-    let mut enabled = true;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_prefix("Name:") {
-            name = Some(value.trim().to_owned());
-            enabled = true;
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("Enabled:") {
-            enabled = value.trim() != "0";
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("Geometry:") {
-            let (Some(screen_name), Some(geometry)) = (name.take(), parse_geometry(value)) else {
-                continue;
-            };
-            screens.push(Screen {
-                name: screen_name,
-                enabled,
-                geometry,
-            });
-        }
-    }
-    screens
-}
-
-fn parse_geometry(value: &str) -> Option<OutputGeometry> {
-    // "x,y,WxH"
-    let mut parts = value.trim().split(',');
-    let x = parts.next()?.trim().parse().ok()?;
-    let y = parts.next()?.trim().parse().ok()?;
-    let (width, height) = parts.next()?.trim().split_once('x')?;
-    let width = width.trim().parse().ok()?;
-    let height = height.trim().parse().ok()?;
-    Some(OutputGeometry {
-        x,
-        y,
-        width,
-        height,
-    })
-}
-
-/// Extract the string from a GVariant tuple printed by `gdbus call`.
-///
-/// `gdbus` prints `('KWin Support Information:\nScreens\n...',)`: one quoted
-/// string with backslash escapes inside a tuple. Returns `None` when the text
-/// has no quoted payload.
-fn unquote_gvariant(text: &str) -> Option<String> {
-    let start = text.find('\'')? + 1;
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text[start..].chars();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\'' => return Some(out),
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                other => out.push(other),
+        .map(|output| Screen {
+            name: output.name,
+            enabled: output.enabled,
+            geometry: OutputGeometry {
+                x: output.pos.x,
+                y: output.pos.y,
+                width: output.size.width,
+                height: output.size.height,
             },
-            other => out.push(other),
-        }
-    }
-    // Unterminated string: the tuple was cut off, which gdbus does not do for
-    // a successful call, so treat it as unparsable.
-    None
+        })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SUPPORT: &str = "\
-KWin Support Information:
-Screens
-=======
-Number of Screens: 2
-
-Screen 0:
----------
-Name: eDP-1
-Enabled: 1
-Geometry: 0,0,1745x1091
-Physical size: 344x215mm
-Scale: 1.1
-Refresh Rate: 165004
-
-Screen 1:
----------
-Name: DVI-I-1
-Enabled: 1
-Geometry: 1745,0,2000x1200
-Physical size: 0x0mm
-Scale: 1
-
-Compositing
-===========
-Compositing is active
-";
+    /// Trimmed from a real `kscreen-doctor --json` on KDE Plasma 6.8 with an
+    /// evdi output enabled next to the laptop panel.
+    const KSCREEN: &str = r#"{
+    "outputs": [
+        {
+            "brightness": 1,
+            "clones": [],
+            "connected": true,
+            "currentModeId": "1",
+            "enabled": true,
+            "id": 1,
+            "name": "DVI-I-1",
+            "pos": { "x": 1746, "y": 0 },
+            "priority": 2,
+            "scale": 1,
+            "size": { "height": 1200, "width": 2000 }
+        },
+        {
+            "brightness": 1,
+            "clones": [],
+            "connected": true,
+            "currentModeId": "2",
+            "enabled": true,
+            "id": 2,
+            "name": "eDP-1",
+            "pos": { "x": 0, "y": 0 },
+            "priority": 1,
+            "scale": 1.1,
+            "size": { "height": 1091, "width": 1746 }
+        }
+    ]
+}"#;
 
     #[test]
-    fn parses_both_screens() {
-        let screens = parse_screens(SUPPORT);
+    fn parses_every_output_with_its_position() {
+        let screens = parse_kscreen_json(KSCREEN).expect("parse");
         assert_eq!(screens.len(), 2);
-        assert_eq!(screens[0].name, "eDP-1");
+        assert_eq!(screens[0].name, "DVI-I-1");
+        assert!(screens[0].enabled);
         assert_eq!(
             screens[0].geometry,
             OutputGeometry {
-                x: 0,
-                y: 0,
-                width: 1745,
-                height: 1091
-            }
-        );
-        assert_eq!(screens[1].name, "DVI-I-1");
-        assert_eq!(
-            screens[1].geometry,
-            OutputGeometry {
-                x: 1745,
+                x: 1746,
                 y: 0,
                 width: 2000,
                 height: 1200
             }
         );
+        assert_eq!(screens[1].name, "eDP-1");
+        assert_eq!(
+            screens[1].geometry,
+            OutputGeometry {
+                x: 0,
+                y: 0,
+                width: 1746,
+                height: 1091
+            }
+        );
     }
 
     #[test]
-    fn disabled_screens_are_marked() {
-        let text = "Name: DVI-I-1\nEnabled: 0\nGeometry: 0,0,2000x1200\n";
-        let screens = parse_screens(text);
+    fn a_warning_before_the_document_is_skipped() {
+        let text = format!("Warning: something\n{KSCREEN}");
+        assert_eq!(parse_kscreen_json(&text).expect("parse").len(), 2);
+    }
+
+    #[test]
+    fn a_disabled_output_is_marked_and_not_used() {
+        let text = r#"{"outputs": [{"name": "DVI-I-1", "enabled": false,
+            "pos": {"x": 0, "y": 0}, "size": {"width": 2000, "height": 1200}}]}"#;
+        let screens = parse_kscreen_json(text).expect("parse");
         assert_eq!(screens.len(), 1);
         assert!(!screens[0].enabled);
+        assert!(DesktopLayout { screens }.output("DVI-I-1").is_none());
     }
 
     #[test]
-    fn text_without_geometry_yields_nothing() {
-        assert!(parse_screens("Name: DVI-I-1\nEnabled: 1\n").is_empty());
-        assert!(parse_screens("").is_empty());
-        assert!(parse_screens("Geometry: nonsense\n").is_empty());
+    fn an_unknown_schema_is_an_error_not_a_guess() {
+        assert!(matches!(parse_kscreen_json(""), Err(LayoutError::Parse)));
+        assert!(matches!(
+            parse_kscreen_json("no json here"),
+            Err(LayoutError::Parse)
+        ));
+        assert!(matches!(
+            parse_kscreen_json("{\"outputs\": \"nope\"}"),
+            Err(LayoutError::Parse)
+        ));
+        // Fields a newer kscreen adds are ignored.
+        let extra = r#"{"outputs": [{"name": "DVI-I-1", "enabled": true,
+            "pos": {"x": 1, "y": 2}, "size": {"width": 3, "height": 4},
+            "hdr": {"enabled": false}}]}"#;
+        assert_eq!(parse_kscreen_json(extra).expect("parse").len(), 1);
     }
 
     #[test]
     fn maps_corners_inside_the_output() {
         let geometry = OutputGeometry {
-            x: 1745,
+            x: 1746,
             y: 0,
             width: 2000,
             height: 1200,
         };
-        assert_eq!(geometry.map(0, 0), (1745, 0));
-        assert_eq!(geometry.map(65_535, 65_535), (1745 + 1999, 1199));
+        assert_eq!(geometry.map(0, 0), (1746, 0));
+        assert_eq!(geometry.map(65_535, 65_535), (1746 + 1999, 1199));
         // The middle lands in the middle, not at an edge. Pixel rounding may
         // pick either side of the exact half-pixel, hence the tolerance.
         let (x, y) = geometry.map(32_767, 32_767);
-        assert!((x - (1745 + 1000)).abs() <= 1, "x was {x}");
+        assert!((x - (1746 + 1000)).abs() <= 1, "x was {x}");
         assert!((y - 600).abs() <= 1, "y was {y}");
+    }
+
+    #[test]
+    fn the_second_output_maps_into_the_desktop_bounding_box() {
+        // The layout from the test document: a 1746-wide laptop panel on the
+        // left and the 2000-wide virtual output on the right.
+        let layout = DesktopLayout {
+            screens: parse_kscreen_json(KSCREEN).expect("parse"),
+        };
+        assert_eq!(
+            layout.bounds(),
+            Some(OutputGeometry {
+                x: 0,
+                y: 0,
+                width: 1746 + 2000,
+                height: 1200
+            })
+        );
+        // The virtual output's left edge sits at 1746/3746 of the desktop, and
+        // its right edge at the far end of the range.
+        let (left, _) = layout.map_absolute("DVI-I-1", 0, 0).expect("mapped");
+        let (right, _) = layout.map_absolute("DVI-I-1", 65_535, 0).expect("mapped");
+        assert!(left > 30_000, "left edge was {left}");
+        assert_eq!(right, 65_535);
+        // The laptop panel must never receive the virtual output's contact.
+        let (laptop, _) = layout
+            .map_absolute("eDP-1", 65_535, 65_535)
+            .expect("mapped");
+        assert!(
+            laptop < left,
+            "laptop {laptop} overlaps the output at {left}"
+        );
     }
 
     #[test]
@@ -523,15 +528,5 @@ Compositing is active
         };
         assert_eq!(geometry.map(0, 0), (-1920, -1080));
         assert_eq!(geometry.map(65_535, 65_535), (-1, -1));
-    }
-
-    #[test]
-    fn gvariant_output_is_unquoted() {
-        let text = "('Screens\\n=======\\nName: DVI-I-1\\nGeometry: 0,0,2000x1200\\n',)\n";
-        let unquoted = unquote_gvariant(text).expect("quoted string");
-        assert!(unquoted.contains("Name: DVI-I-1"));
-        assert!(unquoted.contains('\n'));
-        assert_eq!(parse_screens(&unquoted).len(), 1);
-        assert!(unquote_gvariant("no string here").is_none());
     }
 }
