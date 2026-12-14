@@ -33,7 +33,13 @@ use libretab_display::{DisplayBackend, FakeDisplay};
 #[cfg(feature = "ffmpeg")]
 use libretab_encode::EncoderConfig;
 use libretab_encode::{EncodeError, Encoder};
+#[cfg(target_os = "linux")]
+use libretab_input::layout::{EVDI_OUTPUT_NAME, OutputMapping};
+#[cfg(target_os = "linux")]
+use libretab_input::uinput::UinputSink;
+use libretab_input::{InputSink, NullSink};
 use libretab_proto::framing::Channel;
+use libretab_proto::input::InputFrame;
 use libretab_proto::messages::{
     Capabilities, DisplayMode, GoodbyeReason, Hello, InputCapabilities, MediaCapabilities, Message,
     PROTOCOL_VERSION, Pong,
@@ -938,10 +944,17 @@ fn run_session(context: SessionContext) {
     let keyframe_requested = Arc::new(AtomicBool::new(false));
     let reader_stop = Arc::clone(&stop);
     let reader_keyframe = Arc::clone(&keyframe_requested);
+    let mut input = open_input_sink(display);
     let reader_handle = thread::Builder::new()
         .name("libretab-session-reader".to_owned())
         .spawn(move || {
-            read_control_messages(&mut reader, &reader_stop, &reader_keyframe, &messages_tx);
+            read_session_messages(
+                &mut reader,
+                &mut *input,
+                &reader_stop,
+                &reader_keyframe,
+                &messages_tx,
+            );
         });
 
     let backend = match open_backend(display) {
@@ -1081,8 +1094,45 @@ fn run_session(context: SessionContext) {
     done.store(true, Ordering::Relaxed);
 }
 
-fn read_control_messages(
+/// Create the input sink for this session.
+///
+/// Input must never take a working stream down: a missing `/dev/uinput`
+/// permission or a compositor that cannot be queried logs a warning and the
+/// session continues without input.
+fn open_input_sink(display: DisplayKind) -> Box<dyn InputSink> {
+    #[cfg(target_os = "linux")]
+    if display == DisplayKind::Evdi {
+        let mapping = OutputMapping::new(EVDI_OUTPUT_NAME, None);
+        match UinputSink::open(mapping) {
+            Ok(sink) => {
+                if let Some(geometry) = sink.geometry() {
+                    tracing::info!(
+                        output = EVDI_OUTPUT_NAME,
+                        x = geometry.x,
+                        y = geometry.y,
+                        width = geometry.width,
+                        height = geometry.height,
+                        "input devices ready"
+                    );
+                } else {
+                    tracing::warn!(
+                        output = EVDI_OUTPUT_NAME,
+                        "virtual output is not in the compositor layout yet; input will retry"
+                    );
+                }
+                return Box::new(sink);
+            }
+            Err(err) => tracing::warn!(%err, "input injection disabled for this session"),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = display;
+    Box::new(NullSink)
+}
+
+fn read_session_messages(
     reader: &mut libretab_core::SessionReader,
+    input: &mut dyn InputSink,
     stop: &AtomicBool,
     keyframe_requested: &AtomicBool,
     messages: &mpsc::Sender<Message>,
@@ -1097,9 +1147,11 @@ fn read_control_messages(
                 break;
             }
         };
+        if frame.channel == Channel::Input {
+            apply_input_frame(input, &frame.payload);
+            continue;
+        }
         if frame.channel != Channel::Control {
-            // Input frames arrive on their own channel in M4; ignore them for
-            // now rather than decoding them as control messages.
             continue;
         }
         match Message::decode(&frame.payload) {
@@ -1124,6 +1176,27 @@ fn read_control_messages(
         }
     }
     stop.store(true, Ordering::Relaxed);
+}
+
+/// Decode one input frame and inject its events in order.
+///
+/// A malformed frame is dropped and the session kept: input is not worth
+/// tearing down a working stream for. Injection failures are likewise logged
+/// once and then at debug level, so an unavailable device does not flood the
+/// log at the tablet's event rate.
+fn apply_input_frame(input: &mut dyn InputSink, payload: &[u8]) {
+    let frame = match InputFrame::decode(payload) {
+        Ok(frame) => frame,
+        Err(err) => {
+            tracing::debug!(%err, "dropping an invalid input frame");
+            return;
+        }
+    };
+    for event in &frame.events {
+        if let Err(err) = input.apply(event) {
+            tracing::debug!(%err, "dropping an input event");
+        }
+    }
 }
 
 fn set_idle(shared: &Mutex<Shared>) {
@@ -1210,8 +1283,11 @@ fn host_hello() -> Hello {
                 },
             ],
             decoders: Vec::new(),
+            // The host consumes input; these numbers describe what a tablet
+            // may send. The pen block stays empty because the host has no
+            // digitizer of its own to offer.
             input: InputCapabilities {
-                touch_points: 0,
+                touch_points: 10,
                 pen: None,
             },
             media: MediaCapabilities {
@@ -1285,5 +1361,92 @@ mod display_kind_tests {
     fn parses_and_names_the_iddcx_backend() {
         assert_eq!(DisplayKind::parse("iddcx"), Some(DisplayKind::IddCx));
         assert_eq!(DisplayKind::IddCx.name(), "iddcx");
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use libretab_input::InputError;
+    use libretab_proto::input::{
+        InputEvent as ProtoInputEvent, PenEvent, PenPhase, PenTool, TouchEvent, TouchPhase,
+        TouchPoint,
+    };
+
+    /// Records what reached the sink, so ordering and dropping are visible.
+    #[derive(Default)]
+    struct RecordingSink {
+        events: Vec<ProtoInputEvent>,
+    }
+
+    impl InputSink for RecordingSink {
+        fn apply(&mut self, event: &ProtoInputEvent) -> Result<(), InputError> {
+            self.events.push(event.clone());
+            Ok(())
+        }
+    }
+
+    fn touch(x: u16) -> ProtoInputEvent {
+        ProtoInputEvent::Touch(TouchEvent {
+            phase: TouchPhase::Move,
+            points: vec![TouchPoint {
+                id: 0,
+                x,
+                y: 0,
+                pressure: 65_535,
+                size: 0,
+            }],
+            event_us: 0,
+        })
+    }
+
+    #[test]
+    fn events_are_applied_in_frame_order() {
+        let frame = InputFrame {
+            seq: 3,
+            events: vec![touch(1), touch(2), ProtoInputEvent::Cancel],
+        };
+        let mut sink = RecordingSink::default();
+        apply_input_frame(&mut sink, &frame.encode().expect("encode"));
+        assert_eq!(sink.events, frame.events);
+    }
+
+    #[test]
+    fn a_malformed_frame_is_dropped_without_disturbing_the_rest() {
+        let mut sink = RecordingSink::default();
+        apply_input_frame(&mut sink, &[0xff, 0xff, 0xff]);
+        assert!(sink.events.is_empty(), "garbage must not reach the sink");
+    }
+
+    #[test]
+    fn an_empty_frame_is_dropped() {
+        let mut sink = RecordingSink::default();
+        // `encode` refuses an empty frame, so feed the bytes a peer would have
+        // to send: postcard encodes an empty vector as a single zero byte.
+        apply_input_frame(&mut sink, &[0x00, 0x00]);
+        assert!(sink.events.is_empty());
+    }
+
+    #[test]
+    fn a_pen_event_survives_the_round_trip() {
+        let pen = ProtoInputEvent::Pen(PenEvent {
+            phase: PenPhase::Hover,
+            x: 123,
+            y: 456,
+            pressure: 0,
+            tilt_x: -1_500,
+            tilt_y: 900,
+            distance: 42,
+            tool: PenTool::Eraser,
+            buttons: 0b10,
+            event_us: 7,
+        });
+        let frame = InputFrame {
+            seq: 1,
+            events: vec![pen.clone()],
+        };
+        let mut sink = RecordingSink::default();
+        apply_input_frame(&mut sink, &frame.encode().expect("encode"));
+        assert_eq!(sink.events, vec![pen]);
     }
 }

@@ -15,6 +15,7 @@ authors = ["LibreTab contributors"]
 libretab-proto = { path = "crates/libretab-proto", version = "0.1.0" }
 libretab-core = { path = "crates/libretab-core", version = "0.1.0" }
 libretab-display = { path = "crates/libretab-display", version = "0.1.0" }
+libretab-input = { path = "crates/libretab-input", version = "0.1.0" }
 libretab-encode = { path = "crates/libretab-encode", version = "0.1.0" }
 libretab-simclient = { path = "crates/libretab-simclient", version = "0.1.0" }
 

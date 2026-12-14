@@ -23,12 +23,18 @@ ffmpeg = ["libretab-encode/ffmpeg"]
 hex.workspace = true
 libretab-core.workspace = true
 libretab-display.workspace = true
+libretab-input.workspace = true
 libretab-encode = { workspace = true, default-features = false }
 libretab-proto.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# uinput is Linux-only; the target-specific entry enables the feature without
+# asking the Windows build for the evdev dependency.
+[target.'cfg(target_os = "linux")'.dependencies]
+libretab-input = { workspace = true, features = ["uinput"] }
 
 [dev-dependencies]
 libretab-simclient.workspace = true

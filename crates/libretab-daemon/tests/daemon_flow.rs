@@ -16,7 +16,10 @@ use libretab_core::{
     AdbClient, ConnectionState, DeviceTarget, IpcClient, IpcRequest, IpcResponse, Session, Settings,
 };
 use libretab_daemon::{DaemonConfig, DisplayKind};
-use libretab_proto::framing::Channel;
+use libretab_proto::framing::{Channel, FrameFlags};
+use libretab_proto::input::{
+    InputEvent, InputFrame, PenEvent, PenPhase, PenTool, TouchEvent, TouchPhase, TouchPoint,
+};
 use libretab_proto::messages::{DisplayMode, Message, Ping, Pong};
 use libretab_simclient::SimTablet;
 
@@ -123,6 +126,44 @@ fn tablet_mode() -> DisplayMode {
 /// Read until the peer says goodbye or closes. Signals `ready` after the first
 /// Pong and the first video frame, so the test can query status while the
 /// session is still alive.
+/// A touch and a pen sample, encoded as the app would send them.
+///
+/// The daemon runs the fake display in these tests, so the sink is a no-op;
+/// what is being tested is that input on its own channel never disturbs the
+/// session and that a follow-up ping still gets a pong.
+fn input_probe() -> Vec<u8> {
+    InputFrame {
+        seq: 0,
+        events: vec![
+            InputEvent::Touch(TouchEvent {
+                phase: TouchPhase::Down,
+                points: vec![TouchPoint {
+                    id: 0,
+                    x: 1_000,
+                    y: 2_000,
+                    pressure: 65_535,
+                    size: 10,
+                }],
+                event_us: 1,
+            }),
+            InputEvent::Pen(PenEvent {
+                phase: PenPhase::Hover,
+                x: 100,
+                y: 200,
+                pressure: 0,
+                tilt_x: 100,
+                tilt_y: -200,
+                distance: 80,
+                tool: PenTool::Pen,
+                buttons: 0b01,
+                event_us: 2,
+            }),
+        ],
+    }
+    .encode()
+    .expect("encode the input probe")
+}
+
 fn run_tablet_session(mut session: Session, host_public: &[u8; 32], ready: &mpsc::Sender<()>) {
     assert_eq!(
         session.peer_static(),
@@ -138,13 +179,20 @@ fn run_tablet_session(mut session: Session, host_public: &[u8; 32], ready: &mpsc
 
     let mut saw_pong = false;
     let mut saw_video = false;
+    let mut sent_input = false;
+    let mut saw_pong_after_input = false;
     let mut announced = false;
     while let Ok(frame) = session.recv_frame() {
         match frame.channel {
             Channel::Control => match Message::decode(&frame.payload) {
                 Ok(Message::Pong(Pong { nonce, .. })) => {
-                    assert_eq!(nonce, 0xC0FFEE, "pong must echo the ping nonce");
-                    saw_pong = true;
+                    if sent_input {
+                        assert_eq!(nonce, 0x1A11CE, "the ping after input must be answered");
+                        saw_pong_after_input = true;
+                    } else {
+                        assert_eq!(nonce, 0xC0FFEE, "pong must echo the ping nonce");
+                        saw_pong = true;
+                    }
                 }
                 Ok(Message::Goodbye(_)) => break,
                 Ok(_) => {}
@@ -156,7 +204,23 @@ fn run_tablet_session(mut session: Session, host_public: &[u8; 32], ready: &mpsc
             }
             _ => {}
         }
-        if saw_pong && saw_video && !announced {
+        if saw_pong && saw_video && !sent_input {
+            session
+                .send_frame(Channel::Input, FrameFlags::empty(), 0, &input_probe())
+                .expect("send an input frame");
+            // Garbage must be dropped, not end the session.
+            session
+                .send_frame(Channel::Input, FrameFlags::empty(), 0, &[0xff, 0xff, 0xff])
+                .expect("send a malformed input frame");
+            session
+                .send_message(&Message::Ping(Ping {
+                    nonce: 0x1A11CE,
+                    sent_us: 2,
+                }))
+                .expect("send a ping after input");
+            sent_input = true;
+        }
+        if saw_pong && saw_video && saw_pong_after_input && !announced {
             ready.send(()).expect("signal session ready");
             announced = true;
         }

@@ -1,0 +1,27 @@
+[package]
+name = "libretab-input"
+description = "LibreTab input injection: decoded tablet events to OS pointer events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# Real devices through Linux uinput. Off by default so that protocol-only and
+# Windows builds do not need the Linux-only dependency.
+uinput = ["dep:evdev"]
+
+[dependencies]
+libretab-proto.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+# uinput is a Linux interface; keeping the dependency target-gated lets the
+# Windows build enable the crate without pulling in evdev.
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = { version = "0.13", optional = true, default-features = false }
+
+[lints]
+workspace = true
