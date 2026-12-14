@@ -58,10 +58,10 @@ Exit criteria: each spike answered its question or showed the approach is wrong.
 
 ## M4: Input
 
-- [ ] Touch and pen over the input channel
-- [ ] Linux: uinput devices mapped to the virtual output
-- [ ] Windows: pointer injection (touch and pen)
-- [ ] Pressure, tilt, buttons, hover where supported
+- [x] Touch and pen over the input channel (protocol 0.2; the app forwards the historical samples too)
+- [x] Linux: uinput devices mapped to the virtual output (`crates/libretab-input`; geometry from KWin with a fallback, udev rule in the bundle)
+- [ ] Windows: pointer injection (touch and pen) through the elevated helper's synthetic pointer
+- [x] Pressure, tilt, buttons, hover where supported (Linux; the S Pen reports all four, the Tab S6 Lite has no eraser end)
 
 ## M5: Transports
 
@@ -108,7 +108,7 @@ Open design risks and unknowns, each answered by a spike or later work. (Actual 
 | R-003 | Windows | Driver signing: a public release with a signed driver needs attestation signing (EV certificate); test signing needs Secure Boot off | Decide funding/sponsorship before the first public release | open |
 | R-004 | Encoding | FFmpeg encoder wrappers may not expose the low-latency controls we need (reference invalidation, intra refresh, slice output) | Spike S2 | open (NVENC/VAAPI/libx264 all produce no-B-frame low-latency streams; intra-refresh and real-content quality still to verify) |
 | R-005 | Android | Real `MediaCodec` low-latency decode time and codec capabilities on the Tab S6 Lite | Spike S3 | answered (works at 45-58 fps with ~10-16 ms decode latency and 33-83 ms glass-to-glass, median ~65-75 ms; `FEATURE_LowLatency` is not advertised on this device. The host's evdi path caps capture at ~50 fps on a 60 Hz virtual output because KWin's synchronous evdi commit copy is counted in every frame interval (ADR-0026, `docs/bench/2026-12-03-evdi-capture-rate.md`); the encoder is not the limiter. `FrameCadence` now gates encoded frames to the stream refresh, so a faster capture no longer over-delivers; the vendored pageflip patch (`packaging/evdi/`, ADR-0027, required) reaches 60 fps. `libretab status` prints per-stage host timings to tell waiting for a compositor frame apart from encoding. See `spikes/s3-android-decode/`) |
-| R-006 | Input | Exact S Pen fields (pressure, tilt, hover, buttons) and mapping of a uinput device to the virtual output on KWin | Spike S6 | open |
+| R-006 | Input | Exact S Pen fields (pressure, tilt, hover, buttons) and mapping of a uinput device to the virtual output on KWin | Spike S10/S11 | closed: fields measured; mapping implemented from `supportInformation` (two-output result still needs the camera check) |
 | R-007 | Protocol | Noise message size limit (65535) vs frame chunking and priority behavior; future datagram nonce handling | Protocol v0 implementation + fuzzing | open (chunking, fuzz targets and the priority/drop queue are implemented; longer fuzz runs and the datagram path are pending) |
 | R-008 | Testing | evdi inside a Linux VM may not work with virtual GPUs; Windows VM + Android emulator + builds on 16 GB RAM | Early VM harness trial | open |
 | R-009 | Display | Tab S6 Lite is likely 60 Hz only; high-refresh behavior cannot be validated without another device | Acquire or borrow a second tablet | open |

@@ -20,7 +20,14 @@ Install (Arch/CachyOS names, verify):
 - Optional: `qemu`, `libvirt`, `virt-manager`, `edk2-ovmf`, `swtpm` for the VM harness.
 - Secure Boot: DKMS modules must be signed or Secure Boot disabled on the dev machine.
 
-Permissions for development: add a udev rule giving your user access to `/dev/uinput` and the evdi device nodes (the package will install this later; until then use a local rule). Don't run the daemon as root.
+Permissions for development: `/dev/uinput` is root-only unless a udev rule grants access. A system-wide install (`install.sh --prefix /usr/local`) places the bundled rule; for a source checkout, run what the bundle would run:
+
+```bash
+sudo install -m644 packaging/linux/60-libretab.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=misc
+```
+
+`libretab doctor` warns when the node is not writable. Evdi nodes are usable by the seat user through logind's ACL when the module pre-creates them. Don't run the daemon as root.
 
 ## Windows setup
 

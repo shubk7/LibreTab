@@ -238,6 +238,15 @@ Consequences: No USB, developer options or port forwarding are needed for the no
 
 ---
 
+## ADR-0036: Input travels on its own channel and is injected as a real pen/touch device
+
+Status: Accepted (Linux implemented; Windows side pending)
+Context: M4 needs touch and pen to control the virtual output. The S Pen spike (`spikes/s10-spen`) measured what the tablet can report: real pressure 0..1 (4096 levels), `AXIS_TILT` 0..0.87 rad plus `AXIS_ORIENTATION` ±π, hover distance only in `HOVER_*` events (~0.1 mm units), one barrel button, no eraser, and ~60 `MotionEvent`s/s each carrying 4-8 historical samples at 2-3 ms. The uinput spike (`spikes/s11-uinput-mapping`) showed that a synthetic pen is created without root on the dev machine, that libinput silently ignores it unless `ABS_X`/`ABS_Y` declare a resolution, and that KWin publishes output geometry only as text (`supportInformation`), with no per-device D-Bus input API.
+Decision: Input has its own channel (`Channel::Input`) and one postcard `InputFrame` per `MotionEvent` batch; protocol minor goes to 0.2. Coordinates and pressure are normalized `0..=65535`, tilt is carried as `tilt_x`/`tilt_y` in hundredths of a degree (derived on the Rust side from tilt+orientation so Kotlin stays thin), distance is device units and hover-only, buttons are bits, and the historical samples are forwarded in order. A malformed frame is dropped and the session kept; input never tears down a stream and is never dropped by the queue, so a `seq` gap is a bug. Linux creates two uinput devices (pen and touchscreen) with 100 units/mm resolution and processes the events in tablet order. Absolute coordinates span the whole desktop, so the daemon maps tablet coordinates into the virtual output's rectangle read from KWin's `supportInformation`, re-reads it every 30 s, retries every 2 s while the output has none, and falls back to a configured rectangle when the query fails. `/dev/uinput` access comes from a bundled udev rule tagging the node `uaccess`, not from running the daemon as root. Windows will inject through `InjectSyntheticPointerInput` in the elevated display helper, chosen over unprivileged `SendInput` mouse events because it carries pressure, tilt and buttons from the first release.
+Consequences: Input cannot queue behind control or video traffic, and batching keeps the per-event overhead low. The cost is a protocol minor bump (peers older than 0.2 cannot decode input frames, so the app only sends after the handshake) and a per-platform injection implementation. Linux depends on KWin's text format for geometry; other compositors need the fallback rectangle until a native query exists, and a moved or rescaled output shows up within 30 s. A device that reports both axes must be split into two uinput devices or libinput treats the fingers as pen contacts. The udev rule is a packaging requirement (no Flatpak) and needs one root action at install time. Lossy transport remains future work: input still shares the reliable TCP path with video, so a Wi-Fi stall delays input as well.
+
+---
+
 ## Template
 
 ```

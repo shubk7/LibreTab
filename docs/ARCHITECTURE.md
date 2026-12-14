@@ -88,8 +88,9 @@ trait DisplayBackend {
 v0 converts BGRA or RGBA to limited-range BT.709 4:2:0 YUV in Rust (not swscale), then encodes H.264 with `h264_nvenc` or `libx264`, no B-frames, CBR and on-demand IDR. The FFmpeg backend is behind the `ffmpeg` feature so a protocol-only build needs no FFmpeg headers. VAAPI needs hardware frames (`ffmpeg-next` does not expose them yet), and AMF/QSV are untested, so Linux falls back to libx264 until that is built. Direct NVENC/VAAPI backends may follow where profiling justifies it. Encode only when dirty rects say something changed.
 
 ### Input (`libretab-input`)
-- Linux: uinput virtual touch and tablet devices (pressure, tilt, tool buttons), mapped to the virtual output (KWin first).
-- Windows: Pointer Injection API (touch and pen).
+- The transport is one `InputFrame` per `MotionEvent` batch on the input channel, with normalized coordinates and pressure, tilt X/Y in hundredths of a degree, hover distance, tool and button bits (ADR-0036, `docs/PROTOCOL.md`).
+- Linux: two uinput devices (a pen tablet and a touchscreen), because libinput classifies a device by its capabilities. Absolute coordinates span the logical desktop, so a point is projected into the virtual output's rectangle first; KWin's `supportInformation` supplies the geometry, with a configured fallback. `InputSink` keeps the encoders testable without a device.
+- Windows: `InjectSyntheticPointerInput` through the elevated `libretab-display-host`, so pen pressure, tilt and buttons work from day one (not implemented yet).
 
 ### Media (`libretab-media`)
 - Linux: v4l2loopback for camera, PipeWire virtual nodes for audio.
