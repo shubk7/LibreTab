@@ -84,8 +84,24 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | `f4c7cb3` |
 | B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | `ff27ed6` |
+| B-066 | open | input | Linux | KWin maps a synthetic pen and touchscreen onto one output instead of the logical desktop, so the desktop-spanning projection in ADR-0036 cannot reliably reach the virtual output | — |
 
 ## Entries
+
+### B-066: KWin maps a synthetic pen and touchscreen onto one output, not the desktop
+
+- Status: open (fix needs a decision, see "Fix")
+- Area: input
+- Platform: Linux (KDE), KWin 6.8.3, evdi `DVI-I-1` beside `eDP-1`
+- Found: 2026-12-14, hardware validation of M4 with a live tablet session and `just input-probe`.
+- Steps to reproduce: enable the virtual output (`kscreen-doctor output.DVI-I-1.enable output.DVI-I-1.mirror.none output.DVI-I-1.position.1746,0`), then inject a tap with `just input-probe --gesture --touch-only` or `--pen-only` and watch which window becomes active (a KWin script prints `workspace.activeWindow`), since the pointer neither moves for touch nor for a tablet tool.
+- Expected: per ADR-0036 the device spans the logical desktop and the sink projects the output rectangle into it, so a contact at tablet `0.458,0.458` lands on the virtual output at `2662,549`.
+- Actual: with the virtual output at `1746,0 2000x1200`, a touch tap at that position activated a window on the laptop panel, not the window on the virtual output; tablet taps likewise never reach the virtual output unless it is the *active* output.
+- Evidence: a plain absolute pointer device (`ABS_X`/`ABS_Y`, no `BTN_TOOL_PEN`, no `INPUT_PROP_DIRECT`) does span the desktop — `38000,24000` of `65535` lands at `2172,439` on a `3746x1200` desktop, matching the workspace projection exactly. Upstream KWin 6.8 (`src/backends/libinput/connection.cpp`) maps tablet tools through `tabletToolPosition()`: the workspace is used only when `MapToWorkspace` is set, which defaults to `false` (`defaultMapToWorkspace()` in `src/backends/libinput/device.h`), otherwise the device's output is used and, with none assigned, the *active* output. Touch always uses `device->output()`, chosen by `Connection::applyScreenToDevice()` from the output UUID, the output name, a physical-size match, the internal output, or finally the first output; our device reports `655x655 mm`, so it is bound to the internal panel.
+- Root cause: LibreTab assumes one absolute device spanning the logical desktop. KWin instead assigns every tablet/touch device to a single output; with no per-device mapping the pen follows whichever output is active and the touchscreen is bound to the laptop panel.
+- Fix: open. Either assign both devices to the virtual output (for example `OutputName`/`OutputUuid` in the device's `kcminputrc` group, written before the devices are created) and send output-relative coordinates, or keep the desktop projection and set `MapToWorkspace=true` for the pen — touch has no equivalent option, so it would still need an assignment.
+- Regression test: open — the Tier 3 manual check with the two devices isolated (`just input-probe --gesture --pen-only`, `--touch-only`, `--at X,Y`).
+- Notes: also observed while testing — a recreated evdi output can be restored from `kwinoutputconfig.json` as a **replica** of `eDP-1`, and `kscreen-doctor -j` still reports it enabled at `1746,0` with `replicationSource` set, while KWin has a single screen and no input can reach it. `kscreen-doctor output.DVI-I-1.mirror.none output.DVI-I-1.position.1746,0` clears it. KWin also does not auto-enable a recreated output, which is exactly what the daemon's "virtual output is not in the compositor layout yet" warning reports.
 
 ### B-065: Input mapping trusted KWin's per-screen geometry, which is wrong for a second output
 
