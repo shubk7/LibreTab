@@ -9,12 +9,14 @@
 //!
 //! 1. [`noise`] authenticates and encrypts a reliable byte stream.
 //! 2. [`framing`] multiplexes logical channels into Noise records.
-//! 3. [`messages`] defines the control-channel payloads.
+//! 3. [`messages`] defines the control-channel payloads; [`input`] the
+//!    input-channel payloads.
 
 #![forbid(unsafe_code)]
 
 pub mod error;
 pub mod framing;
+pub mod input;
 pub mod messages;
 pub mod noise;
 

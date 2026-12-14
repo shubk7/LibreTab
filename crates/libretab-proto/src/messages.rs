@@ -19,7 +19,7 @@ pub const PROTOCOL_MAJOR: u16 = 0;
 
 /// Minor protocol version. Peers may differ; newer peers only add optional
 /// fields and channel payload types.
-pub const PROTOCOL_MINOR: u16 = 1;
+pub const PROTOCOL_MINOR: u16 = 2;
 
 /// The protocol version implemented by this crate.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {

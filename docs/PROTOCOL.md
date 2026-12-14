@@ -141,13 +141,37 @@ Serialized with postcard (ADR-0019). The handshake `Hello` payload (version, dev
 
 ### Version negotiation
 
-Protocol v0 is version `0.1` (`major.minor`). Major versions must match exactly. Minor versions add optional fields, new message variants and new channel payload types; a peer ignores what it does not understand only where the encoding allows it (postcard cannot skip an unknown enum variant, so new variants require a minor bump and are only sent after negotiation). A major mismatch shows a clear "update the app/host" message on both sides.
+Protocol v0 is version `0.2` (`major.minor`). Major versions must match exactly. Minor versions add optional fields, new message variants and new channel payload types; a peer ignores what it does not understand only where the encoding allows it (postcard cannot skip an unknown enum variant, so new variants require a minor bump and are only sent after negotiation). A major mismatch shows a clear "update the app/host" message on both sides. Version `0.2` added the input-channel payload below.
 
 ## Input mapping
 
 - Coordinates are normalized to the tablet display (0..65535 or float) and mapped to the virtual output on the host.
 - Pen fields: position, pressure (0..1), tilt x/y, hover distance when available, tool type (pen/eraser), button state. The Android side reads them from `MotionEvent`; the host maps to uinput tablet axes or Windows pen pointer info.
 - Measured on the Tab S6 Lite (`spikes/s10-spen`): `sec_e-pen` reports real pressure 0..1 (4096 levels), `AXIS_TILT` 0..0.87 rad and `AXIS_ORIENTATION` ±π (both needed for tilt x/y in degrees), hover distance only in `HOVER_*` events (~0.1 mm units, 0..111), one side button (`BUTTON_STYLUS_PRIMARY`), no eraser tool, and ~60 `MotionEvent`s/s that each carry 4–8 historical samples spaced 2–3 ms. Forward the historical samples; sending one position per event would drop most of a stroke.
+
+### Input channel payload (tablet -> host)
+
+One postcard-encoded `InputFrame` per chunk on the input channel — not a control message, so it never queues behind control traffic. Added in version 0.2.
+
+```rust
+InputFrame { seq: u32, events: Vec<InputEvent> }      // 1..=64 events
+InputEvent { Touch(TouchEvent), Pen(PenEvent), Cancel } // Cancel drops all contacts
+TouchEvent { phase: Down|Move|Up|Cancel, points: Vec<TouchPoint>, event_us: u64 }
+TouchPoint { id: u8, x: u16, y: u16, pressure: u16, size: u16 }
+PenEvent { phase: Down|Move|Up|Hover|Leave,
+           x: u16, y: u16, pressure: u16,
+           tilt_x: i16, tilt_y: i16,   // hundredths of a degree, -9000..=9000
+           distance: u16,              // digitizer units, hover only, 0 when touching
+           tool: Pen|Eraser, buttons: u8,  // bit 0 barrel, bit 1 second button
+           event_us: u64 }
+```
+
+Rules:
+
+- `x`/`y` and `size` are normalized `0..=65535` over the video area; `pressure` is normalized `0..=65535`.
+- Send one frame per `MotionEvent` batch, oldest sample first, **including the historical samples**; a batch is always applied in order.
+- Input is never dropped by the queue, so a `seq` gap is a bug, not congestion.
+- A receiver that cannot decode a frame drops it and keeps the session; malformed input is not worth tearing down a working stream for.
 
 ## Latency instrumentation
 
