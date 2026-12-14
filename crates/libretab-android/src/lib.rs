@@ -23,6 +23,7 @@
 use std::fs::File;
 use std::os::fd::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use zeroize::Zeroize;
@@ -30,6 +31,10 @@ use zeroize::Zeroize;
 use libretab_core::Error as CoreError;
 use libretab_core::session::{PendingPairing, Role, Session, SessionReader, SessionWriter};
 use libretab_proto::framing::{Channel, FrameFlags};
+use libretab_proto::input::{
+    InputEvent, InputFrame, MAX_INPUT_EVENTS, PenEvent, PenPhase, PenTool, TouchEvent, TouchPhase,
+    TouchPoint,
+};
 use libretab_proto::messages::{
     Capabilities, Codec, Decoder, GoodbyeReason, Hello, InputCapabilities, KeyframeRequest,
     MediaCapabilities, Message, PROTOCOL_VERSION,
@@ -579,12 +584,103 @@ impl PendingPair {
     }
 }
 
+/// What a reported input event means.
+///
+/// Shared by touch and pen so Kotlin has one enum to pass; the send methods
+/// reject the phases that do not apply to their device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum InputPhase {
+    /// Contact began (touch) or the pen touched the surface.
+    Down,
+    /// Contact moved.
+    Move,
+    /// Contact ended; `points` holds the contacts that remain.
+    Up,
+    /// The system cancelled the gesture: drop every contact and button.
+    Cancel,
+    /// The pen is above the surface but in range.
+    Hover,
+    /// The pen left the digitizer's range.
+    Leave,
+}
+
+impl InputPhase {
+    fn touch(self) -> Result<TouchPhase, LinkError> {
+        match self {
+            Self::Down => Ok(TouchPhase::Down),
+            Self::Move => Ok(TouchPhase::Move),
+            Self::Up => Ok(TouchPhase::Up),
+            Self::Cancel => Ok(TouchPhase::Cancel),
+            Self::Hover | Self::Leave => Err(LinkError::InvalidArgument(
+                "hover and leave are pen phases, not touch phases".to_owned(),
+            )),
+        }
+    }
+
+    fn pen(self) -> Result<PenPhase, LinkError> {
+        match self {
+            Self::Down => Ok(PenPhase::Down),
+            Self::Move => Ok(PenPhase::Move),
+            Self::Up => Ok(PenPhase::Up),
+            Self::Hover => Ok(PenPhase::Hover),
+            Self::Leave => Ok(PenPhase::Leave),
+            Self::Cancel => Err(LinkError::InvalidArgument(
+                "pen cancellation uses send_input_cancel".to_owned(),
+            )),
+        }
+    }
+}
+
+/// One finger contact, already normalized by the app.
+///
+/// `x`/`y`/`pressure`/`size` are `0.0..=1.0` across the video area. The app
+/// divides by the view size because the video fills the surface; the host only
+/// cares about the normalized value.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct TouchInputPoint {
+    /// Pointer id, stable for the gesture (Android's `getPointerId`).
+    pub id: u8,
+    /// Horizontal position.
+    pub x: f32,
+    /// Vertical position.
+    pub y: f32,
+    /// Contact pressure.
+    pub pressure: f32,
+    /// Contact size.
+    pub size: f32,
+}
+
+/// One pen sample.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct PenInputSample {
+    /// Horizontal position, `0.0..=1.0`.
+    pub x: f32,
+    /// Vertical position, `0.0..=1.0`.
+    pub y: f32,
+    /// Pressure, `0.0..=1.0`.
+    pub pressure: f32,
+    /// `MotionEvent.AXIS_TILT`, radians from perpendicular.
+    pub tilt: f32,
+    /// `MotionEvent.AXIS_ORIENTATION`, radians.
+    pub orientation: f32,
+    /// `MotionEvent.AXIS_DISTANCE` in digitizer units, hover only.
+    pub distance: u16,
+    /// Barrel buttons: bit 0 primary, bit 1 secondary.
+    pub buttons: u8,
+    /// The eraser end is active.
+    pub eraser: bool,
+    /// Tablet clock in microseconds (`eventTime * 1000`).
+    pub event_us: u64,
+}
+
 /// An authenticated session with the host.
 #[derive(uniffi::Object)]
 pub struct TabletSession {
     reader: Mutex<SessionReader>,
     writer: Mutex<SessionWriter>,
     fd: RawFd,
+    /// Input frame counter; a gap means a bug, not congestion.
+    input_seq: AtomicU32,
 }
 
 impl TabletSession {
@@ -598,6 +694,7 @@ impl TabletSession {
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
             fd,
+            input_seq: AtomicU32::new(0),
         }))
     }
 
@@ -615,6 +712,23 @@ impl TabletSession {
 
     fn send(&self, message: &Message) -> Result<(), LinkError> {
         self.writer()?.send_message(message).map_err(Into::into)
+    }
+
+    /// Serialize the events into one input frame and write it on the input
+    /// channel.
+    fn send_input_events(&self, events: Vec<InputEvent>) -> Result<(), LinkError> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let seq = self.input_seq.fetch_add(1, Ordering::Relaxed);
+        let frame = InputFrame {
+            seq,
+            events: events.into_iter().take(MAX_INPUT_EVENTS).collect(),
+        };
+        let bytes = frame.encode()?;
+        self.writer()?
+            .send_frame(Channel::Input, FrameFlags::empty(), 0, &bytes)
+            .map_err(Into::into)
     }
 }
 
@@ -742,6 +856,76 @@ impl TabletSession {
         }))
     }
 
+    /// Send one touch event with every contact still on the screen.
+    ///
+    /// `phase` must be [`InputPhase::Down`], [`InputPhase::Move`],
+    /// [`InputPhase::Up`] or [`InputPhase::Cancel`]; for `Up` and `Cancel`,
+    /// `points` may be empty.
+    ///
+    /// # Errors
+    /// Fails on a phase that does not apply to touch, on an invalid field, or
+    /// when the frame cannot be written.
+    pub fn send_touch(
+        &self,
+        phase: InputPhase,
+        points: Vec<TouchInputPoint>,
+        event_us: u64,
+    ) -> Result<(), LinkError> {
+        let points = points
+            .into_iter()
+            .map(|point| TouchPoint {
+                id: point.id,
+                x: normalized(point.x),
+                y: normalized(point.y),
+                pressure: normalized(point.pressure),
+                size: normalized(point.size),
+            })
+            .collect();
+        self.send_input_events(vec![InputEvent::Touch(TouchEvent {
+            phase: phase.touch()?,
+            points,
+            event_us,
+        })])
+    }
+
+    /// Send one pen sample plus the `MotionEvent`'s historical samples.
+    ///
+    /// Android batches several positions into one `MotionEvent` (4-8 samples at
+    /// 2-3 ms on the Tab S6 Lite), and dropping them would throw away most of a
+    /// stroke. `history` is emitted first, oldest first, as `Move`; `current`
+    /// then carries `phase`.
+    ///
+    /// # Errors
+    /// Fails on a phase that does not apply to the pen, on an invalid field, or
+    /// when the frame cannot be written.
+    pub fn send_pen(
+        &self,
+        phase: InputPhase,
+        current: PenInputSample,
+        history: Vec<PenInputSample>,
+    ) -> Result<(), LinkError> {
+        let phase = phase.pen()?;
+        // Oldest first, and never more than one frame can hold; a dropped
+        // oldest sample is better than a rejected batch.
+        let history_len = history.len().min(MAX_INPUT_EVENTS.saturating_sub(1));
+        let mut events = Vec::with_capacity(history_len + 1);
+        let skip = history.len() - history_len;
+        for sample in history.into_iter().skip(skip) {
+            events.push(InputEvent::Pen(pen_event(sample, PenPhase::Move)));
+        }
+        events.push(InputEvent::Pen(pen_event(current, phase)));
+        self.send_input_events(events)
+    }
+
+    /// Drop every contact and release every button, for example when the app
+    /// loses focus mid-gesture.
+    ///
+    /// # Errors
+    /// Fails when the frame cannot be written.
+    pub fn send_input_cancel(&self) -> Result<(), LinkError> {
+        self.send_input_events(vec![InputEvent::Cancel])
+    }
+
     /// Shut the socket down so a blocked [`TabletSession::recv_event`]
     /// returns. The descriptors close when the session object is dropped.
     ///
@@ -750,6 +934,65 @@ impl TabletSession {
     pub fn disconnect(&self) {
         fd::shutdown(self.fd);
     }
+}
+
+/// Clamp to `0.0..=1.0` and scale to the protocol's `0..=65535`.
+fn normalized(value: f32) -> u16 {
+    if !value.is_finite() {
+        return 0;
+    }
+    (value.clamp(0.0, 1.0) * 65_535.0).round() as u16
+}
+
+/// Convert one Android pen sample into the wire event.
+///
+/// Android reports the pen's angle from perpendicular (`AXIS_TILT`) and the
+/// direction it points (`AXIS_ORIENTATION`), both in radians; uinput and the
+/// protocol want tilt X/Y in degrees, so project the polar pair onto the two
+/// axes. The unit is hundredths of a degree, matching [`PenEvent::tilt_x`].
+fn pen_event(sample: PenInputSample, phase: PenPhase) -> PenEvent {
+    let (tilt_x, tilt_y) = tilt_degrees(sample.tilt, sample.orientation);
+    PenEvent {
+        phase,
+        x: normalized(sample.x),
+        y: normalized(sample.y),
+        pressure: if matches!(phase, PenPhase::Down | PenPhase::Move) {
+            normalized(sample.pressure)
+        } else {
+            0
+        },
+        tilt_x,
+        tilt_y,
+        distance: if phase == PenPhase::Hover {
+            sample.distance
+        } else {
+            0
+        },
+        tool: if sample.eraser {
+            PenTool::Eraser
+        } else {
+            PenTool::Pen
+        },
+        buttons: sample.buttons & 0b11,
+        event_us: sample.event_us,
+    }
+}
+
+/// Project `AXIS_TILT`/`AXIS_ORIENTATION` onto tilt X/Y in hundredths of a
+/// degree, clamped to the protocol's `-9000..=9000`.
+fn tilt_degrees(tilt: f32, orientation: f32) -> (i16, i16) {
+    let clamp = |value: f32| -> i16 {
+        if value.is_finite() {
+            (value * 100.0).round().clamp(-9_000.0, 9_000.0) as i16
+        } else {
+            0
+        }
+    };
+    let degrees = tilt.to_degrees();
+    (
+        clamp(degrees * orientation.cos()),
+        clamp(degrees * orientation.sin()),
+    )
 }
 
 #[cfg(test)]
@@ -1052,5 +1295,82 @@ mod tests {
         second.forget_host().expect("forget host");
         assert!(second.trusted_host_key().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    fn sample(x: f32, y: f32) -> PenInputSample {
+        PenInputSample {
+            x,
+            y,
+            pressure: 0.5,
+            tilt: 0.0,
+            orientation: 0.0,
+            distance: 0,
+            buttons: 0,
+            eraser: false,
+            event_us: 0,
+        }
+    }
+
+    #[test]
+    fn coordinates_are_clamped_and_scaled() {
+        assert_eq!(normalized(0.0), 0);
+        assert_eq!(normalized(1.0), 65_535);
+        assert_eq!(normalized(0.5), 32_768);
+        assert_eq!(normalized(-1.0), 0);
+        assert_eq!(normalized(2.0), 65_535);
+        assert_eq!(normalized(f32::NAN), 0);
+        assert_eq!(normalized(f32::INFINITY), 0);
+    }
+
+    #[test]
+    fn tilt_and_orientation_become_axis_degrees() {
+        // Perpendicular pen: no tilt on either axis.
+        assert_eq!(tilt_degrees(0.0, 0.0), (0, 0));
+        // 45 degrees towards +X.
+        assert_eq!(tilt_degrees(std::f32::consts::FRAC_PI_4, 0.0), (4_500, 0));
+        // The same angle rotated a quarter turn points along +Y.
+        assert_eq!(
+            tilt_degrees(std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_2),
+            (0, 4_500)
+        );
+        // Beyond the protocol's range it clamps instead of overflowing.
+        assert_eq!(tilt_degrees(std::f32::consts::PI, 0.0), (9_000, 0));
+        assert_eq!(
+            tilt_degrees(std::f32::consts::PI, std::f32::consts::PI),
+            (-9_000, 0)
+        );
+    }
+
+    #[test]
+    fn touching_samples_carry_pressure_and_distance_only_where_meaningful() {
+        let mut event = sample(0.25, 0.75);
+        event.distance = 80;
+        let down = pen_event(event, PenPhase::Down);
+        assert_eq!(down.x, 16_384);
+        assert_eq!(down.y, 49_151);
+        assert_eq!(down.pressure, 32_768);
+        assert_eq!(down.distance, 0, "distance is hover-only");
+
+        let hover = pen_event(event, PenPhase::Hover);
+        assert_eq!(hover.distance, 80);
+        assert_eq!(hover.pressure, 0, "a hovering pen applies no pressure");
+
+        let up = pen_event(event, PenPhase::Up);
+        assert_eq!(up.pressure, 0);
+    }
+
+    #[test]
+    fn the_eraser_and_button_bits_are_preserved() {
+        let mut event = sample(0.5, 0.5);
+        event.eraser = true;
+        event.buttons = 0b10;
+        let encoded = pen_event(event, PenPhase::Down);
+        assert_eq!(encoded.tool, PenTool::Eraser);
+        assert_eq!(encoded.buttons, 0b10);
     }
 }

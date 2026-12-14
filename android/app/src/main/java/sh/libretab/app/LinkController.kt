@@ -8,6 +8,7 @@ import android.net.LocalSocket
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import androidx.compose.runtime.mutableStateOf
 import java.io.IOException
@@ -142,6 +143,26 @@ class LinkController(context: Context) {
         receiveThread?.join(THREAD_JOIN_MS)
         decoder?.release()
         decoder = null
+    }
+
+    /**
+     * Forward a touch or hover event to the host.
+     *
+     * Returns true while streaming so the event is consumed here instead of
+     * also being interpreted by the system; with no session it returns false
+     * and the UI keeps the event.
+     */
+    fun sendInput(event: MotionEvent, width: Int, height: Int): Boolean {
+        val session = session ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE,
+            MotionEvent.ACTION_HOVER_EXIT,
+            -> InputSender.sendHover(session, event, width, height)
+
+            else -> InputSender.send(session, event, width, height)
+        }
+        return true
     }
 
     /** Give the decoder a surface to render into. */

@@ -103,6 +103,16 @@ fun MainScreen(link: LinkController) {
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 SurfaceView(context).apply {
+                    // Forward tablet input to the host (ADR-0036). The video
+                    // fills the surface, so a view coordinate divided by the
+                    // view size is the normalized position the host maps onto
+                    // the virtual output.
+                    setOnTouchListener { view, event ->
+                        link.sendInput(event, view.width, view.height)
+                    }
+                    setOnHoverListener { view, event ->
+                        link.sendInput(event, view.width, view.height)
+                    }
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
                             link.attachSurface(holder)
