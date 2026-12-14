@@ -54,6 +54,7 @@ See `docs/ARCHITECTURE.md` for layout. **`just` is the single entry point** for 
 | `just sim` | Integration tests against the simulated tablet |
 | `just evdi-test` | Tier 2: create an evdi output and capture frames on the real desktop (needs the module loaded; not part of CI) |
 | `just evdi-rate` | Tier 3: measure the compositor's commit cadence on an evdi output (release build; needs the module loaded and a mirrored/moving desktop) |
+| `just input-probe` | Tier 3: create the uinput pen/touch devices and read the output rectangle from the real compositor (`--gesture` injects a stroke and a two-finger tap; needs the evdi output enabled) |
 | `just evdi-patch` | Build the required pageflip-at-commit evdi module and libevdi from the vendored patch (loading it needs root) |
 | `just evdi-stock` | Build unmodified stock evdi + libevdi into `target/evdi-stock`, the baseline for capture-rate comparisons |
 | `just kwin-patch` | Build a KWin with the evdi GPU-rendering fix into `target/kwin-patched` (not part of CI; needs KWin build deps) |

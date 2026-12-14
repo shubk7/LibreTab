@@ -75,6 +75,11 @@ sim:
 evdi-test:
     cargo test -p libretab-display --test evdi_module -- --ignored --nocapture
 
+# Create the uinput pen/touch devices and check them against the real compositor.
+# Add --gesture to inject a stroke and a two-finger tap (it moves the pointer).
+input-probe *args:
+    cargo run --release -p libretab-input --features uinput --example uinput_probe -- {{ args }}
+
 # Measure the compositor's commit cadence on an evdi output (module + libevdi loaded)
 evdi-rate *args:
     cargo run --release -p libretab-display --example evdi_rate -- {{ args }}
