@@ -99,7 +99,7 @@ pub enum StepOutcome {
     Idle,
     /// A frame arrived with no dirty rectangles and no pending keyframe request.
     SkippedUnchanged,
-    /// A frame arrived, but the stream cadence has not reached the next slot.
+    /// A dirty frame arrived before its stream slot and was retained for it.
     SkippedCadence,
     /// A frame was submitted to the encoder.
     Encoded {
@@ -122,7 +122,8 @@ pub struct PipelineStats {
     pub frames_captured: u64,
     /// Frames skipped because nothing changed (`dirty_rects` empty).
     pub frames_skipped_unchanged: u64,
-    /// Frames skipped because the capture ran ahead of the stream refresh.
+    /// Dirty captures retained because they arrived ahead of the stream
+    /// refresh. They are candidates for a later slot, not necessarily dropped.
     pub frames_skipped_cadence: u64,
     /// Frames submitted to the encoder.
     pub frames_encoded: u64,
@@ -146,9 +147,9 @@ pub struct PipelineStats {
 /// arrives with no fresh capture, [`DisplayPipeline`] repeats the last frame
 /// instead. A capture that runs faster than the stream (KWin can commit an
 /// evdi output above the mode's nominal refresh) is sampled at the stream
-/// rate, so the next poll always picks up the newest content. A slot is only
-/// filled with a repeat after a whole interval without a dirty capture, so an
-/// active source cannot be starved by its own idle-fill frames (B-068).
+/// rate. An early capture is retained in one latest-frame slot and encoded at
+/// the next slot; only a slot with no new content repeats the previous picture
+/// (B-068, B-069).
 #[derive(Debug, Clone, Copy)]
 struct FrameCadence {
     /// Stream frame interval.
@@ -208,6 +209,52 @@ impl FrameCadence {
     }
 }
 
+/// The newest capture that arrived before its stream slot.
+///
+/// There is exactly one slot, so slow consumers cannot build a queue. Its
+/// allocation is reused for every capture at the same mode; replacing it is a
+/// copy, never a new allocation on the hot path.
+#[derive(Debug)]
+struct PendingFrame {
+    mode: DisplayMode,
+    format: libretab_encode::PixelFormat,
+    stride: usize,
+    data: Vec<u8>,
+    /// Whether `data` contains a picture waiting for its slot. The allocation
+    /// is kept when this becomes false so steady-state streaming never
+    /// allocates a frame buffer per frame.
+    ready: bool,
+}
+
+impl PendingFrame {
+    fn replace(&mut self, frame: &libretab_display::CapturedFrame<'_>) {
+        if self.mode != frame.mode
+            || self.format != frame.format
+            || self.stride != frame.stride
+            || self.data.len() != frame.data.len()
+        {
+            self.mode = frame.mode;
+            self.format = frame.format;
+            self.stride = frame.stride;
+            self.data.resize(frame.data.len(), 0);
+        }
+        self.data.copy_from_slice(frame.data);
+        self.ready = true;
+    }
+
+    fn as_raw_frame(&self, force_keyframe: bool) -> libretab_encode::RawFrame<'_> {
+        libretab_encode::RawFrame {
+            width: u32::from(self.mode.width),
+            height: u32::from(self.mode.height),
+            format: self.format,
+            stride: self.stride,
+            data: &self.data,
+            pts_us: 0,
+            force_keyframe,
+        }
+    }
+}
+
 /// Drives capture -> encode -> prioritized [`OutgoingQueue`] for one display session.
 ///
 /// Dropping the pipeline destroys its virtual output automatically so an
@@ -225,9 +272,8 @@ pub struct DisplayPipeline<D: DisplayBackend, F> {
     cadence: FrameCadence,
     /// Repeat the last frame when capture is idle (ADR-0028).
     duplicate_idle_frames: bool,
-    /// When the last dirty capture arrived, used to keep idle repeats from
-    /// taking slots away from active content.
-    last_dirty_capture: Option<Instant>,
+    /// The newest early capture, encoded at the next stream slot.
+    pending: Option<PendingFrame>,
     /// Timestamp handed to the next encoded frame. A synthetic, evenly spaced
     /// timeline keeps the tablet decoder's presentation clock smooth even
     /// when capture jitters or stalls.
@@ -312,7 +358,7 @@ where
             force_keyframe: true,
             cadence: FrameCadence::new(preferred.refresh_mhz, now),
             duplicate_idle_frames: config.duplicate_idle_frames,
-            last_dirty_capture: None,
+            pending: None,
             next_pts_us: 0,
             stats: PipelineStats::default(),
             capture_times: TimingWindow::default(),
@@ -353,7 +399,7 @@ where
             force_keyframe,
             cadence,
             duplicate_idle_frames,
-            last_dirty_capture,
+            pending,
             next_pts_us,
             stats,
             capture_times,
@@ -362,21 +408,12 @@ where
             ..
         } = self;
 
-        // Do not wait past the next repeat deadline. That is the later of the
-        // next stream slot and one interval after the last dirty capture: an
-        // active capture must get a chance to fill the slot before we repeat
-        // the previous picture. Otherwise the repeat advances the cadence and
-        // every following real capture is rejected as early (B-068).
+        // Wake for the next slot whenever a repeat or a retained frame could
+        // be due. With repeats disabled and nothing retained, only a fresh
+        // capture can do work, so the caller's full timeout is fine.
         let now = clock(test_now);
-        let idle_wait = last_dirty_capture.as_ref().map_or(Duration::ZERO, |last| {
-            cadence
-                .interval
-                .saturating_sub(now.saturating_duration_since(*last))
-        });
-        let wait = if *duplicate_idle_frames {
-            cadence
-                .wait(now)
-                .map_or(timeout, |due| timeout.min(due.max(idle_wait)))
+        let wait = if *duplicate_idle_frames || pending.as_ref().is_some_and(|p| p.ready) {
+            cadence.wait(now).map_or(timeout, |due| timeout.min(due))
         } else {
             timeout
         };
@@ -391,14 +428,16 @@ where
         if let Some(frame) = frame {
             capture_times.record(capture_started.elapsed());
             stats.frames_captured += 1;
-            if frame.is_dirty() {
-                *last_dirty_capture = Some(now);
-            }
 
             let mut mode_changed = false;
             let frame_mode = frame.mode;
 
             if frame_mode != *active_mode {
+                // A retained frame belongs to the old mode and cannot be
+                // submitted to the new encoder. Keep the allocation for reuse.
+                if let Some(pending) = pending.as_mut() {
+                    pending.ready = false;
+                }
                 // Drain the old encoder before switching resolution so the
                 // decoder receives a clean stream boundary before SetMode, and
                 // drop it before the replacement is opened (B-008): NVENC's
@@ -430,8 +469,31 @@ where
                 outcome = StepOutcome::SkippedUnchanged;
             } else if !cadence.accept(now, *force_keyframe || mode_changed) {
                 stats.frames_skipped_cadence += 1;
+                // Keep only the newest early picture. The next slot encodes
+                // this frame instead of repeating something older (B-069).
+                if frame.is_dirty() {
+                    match pending.as_mut() {
+                        Some(pending) => pending.replace(&frame),
+                        None => {
+                            let mut retained = PendingFrame {
+                                mode: frame.mode,
+                                format: frame.format,
+                                stride: frame.stride,
+                                data: Vec::new(),
+                                ready: false,
+                            };
+                            retained.replace(&frame);
+                            *pending = Some(retained);
+                        }
+                    }
+                }
                 outcome = StepOutcome::SkippedCadence;
             } else {
+                // The live capture is newer than anything retained. Keep the
+                // retained allocation for the next early frame.
+                if let Some(pending) = pending.as_mut() {
+                    pending.ready = false;
+                }
                 let keyframe = *force_keyframe;
                 *force_keyframe = false;
 
@@ -470,17 +532,49 @@ where
             return Ok(outcome);
         }
 
-        // Nothing fresh was encoded. Once the stream slot arrives and capture
-        // has been idle for a frame interval, repeat the last picture so the
+        // No fresh frame was ready at the slot. Encode the newest early
+        // capture, if there is one, rather than discarding it and repeating
+        // the older picture. This is what makes the stream look like a monitor
+        // scanout instead of a series of damage notifications (B-069).
+        if pending.as_ref().is_some_and(|p| p.ready) && cadence.accept(now, *force_keyframe) {
+            // The condition above guarantees a value. Clear only its readiness
+            // so the next early capture can reuse the same allocation.
+            let retained = pending.as_mut().expect("pending was just checked");
+            retained.ready = false;
+            let keyframe = *force_keyframe;
+            *force_keyframe = false;
+
+            packets.clear();
+            let mut raw = retained.as_raw_frame(keyframe);
+            raw.pts_us = *next_pts_us;
+            *next_pts_us = next_pts_us.saturating_add(cadence.interval_us());
+            let started = Instant::now();
+            let encoder = encoder
+                .as_mut()
+                .expect("encoder is initialized before encoding");
+            encoder.encode(&raw, packets)?;
+            let elapsed_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+            stats.last_encode_us = elapsed_us;
+            stats.frames_encoded += 1;
+            encode_times.record(Duration::from_micros(u64::from(elapsed_us)));
+
+            let encoded_count = packets.len();
+            let queue_started = Instant::now();
+            enqueue_packets(queue, packets, force_keyframe, stats)?;
+            queue_times.record(queue_started.elapsed());
+
+            return Ok(StepOutcome::Encoded {
+                packets: encoded_count,
+                mode_changed: false,
+            });
+        }
+
+        // No new picture exists for this slot. Repeat the last one so the
         // tablet keeps receiving a real-monitor signal. A keyframe request
-        // forces the repeat even off-cadence or right after a capture, so
-        // recovery does not wait for the next slot.
-        let capture_recent = last_dirty_capture
-            .as_ref()
-            .is_some_and(|last| now.saturating_duration_since(*last) < cadence.interval);
+        // forces the repeat even off-cadence, so recovery does not wait.
         if *duplicate_idle_frames
+            && !pending.as_ref().is_some_and(|p| p.ready)
             && cadence.wait(now).is_some()
-            && (*force_keyframe || !capture_recent)
             && cadence.accept(now, *force_keyframe)
         {
             let keyframe = *force_keyframe;
@@ -787,7 +881,9 @@ mod tests {
             out.push(EncodedPacket {
                 pts_us: frame.pts_us,
                 keyframe: frame.force_keyframe,
-                data: vec![0x00, 0x00, 0x00, 0x01, 0x65],
+                // Keep one source pixel in the packet so pacing tests can tell
+                // which capture was encoded, not merely how many were encoded.
+                data: vec![0x00, 0x00, 0x00, 0x01, frame.data[0]],
             });
             Ok(())
         }
@@ -1238,8 +1334,10 @@ mod tests {
         pipeline.finish(None).expect("finish");
     }
 
-    #[test]
-    fn moving_content_is_not_starved_by_idle_repeats() {
+    /// Run a fixed-rate dirty capture for two simulated seconds, polling every
+    /// millisecond. Between captures the backend times out, just as evdi does
+    /// when the pipeline wakes it for a stream slot.
+    fn moving_capture_stats(capture_mhz: u32) -> PipelineStats {
         let mode = DisplayMode {
             width: 16,
             height: 16,
@@ -1261,11 +1359,7 @@ mod tests {
         pipeline.step(Duration::ZERO).expect("first frame");
         while pipeline.queue_mut().pop().is_some() {}
 
-        // A 65 Hz capture polled every millisecond. Between captures the
-        // backend times out, just as evdi does when the pipeline wakes it for
-        // a stream slot. A repeat must not consume that slot and make the next
-        // real capture early forever.
-        let capture_interval = Duration::from_micros(1_000_000_000 / 65_000);
+        let capture_interval = Duration::from_micros(1_000_000_000 / u64::from(capture_mhz));
         let mut next_capture = capture_interval;
         for tick in 1..=2_000 {
             let elapsed = Duration::from_millis(tick);
@@ -1290,19 +1384,105 @@ mod tests {
         }
 
         let stats = pipeline.stats();
+        pipeline.finish(None).expect("finish");
+        stats
+    }
+
+    #[test]
+    fn moving_content_is_not_starved_by_idle_repeats() {
+        // A repeat must not consume a 65 Hz slot and make the next real
+        // capture early forever.
+        let stats = moving_capture_stats(65_000);
         assert!(
             (110..=130).contains(&stats.frames_encoded),
-            "moving content produced {} fresh frames in 2 s ({} repeats)",
+            "65 Hz content produced {} fresh frames in 2 s ({} repeats)",
             stats.frames_encoded,
             stats.frames_duplicated
         );
         assert!(
             stats.frames_duplicated <= 2,
-            "continuous motion produced {} repeats",
+            "continuous 65 Hz motion produced {} repeats",
             stats.frames_duplicated
         );
+    }
+
+    #[test]
+    fn an_early_capture_is_shown_at_the_next_slot() {
+        let mode = DisplayMode {
+            width: 16,
+            height: 16,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![mode], true),
+            duplicate_config(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        let id = pipeline.output_id();
+        let start = Instant::now();
+        pipeline.set_test_now(start);
+        pipeline.step(Duration::ZERO).expect("first frame");
+        while pipeline.queue_mut().pop().is_some() {}
+
+        // These pictures miss the first slot by 1 ms. A real monitor shows the
+        // newest one at the next slot; neither may be discarded in favor of an
+        // older repeat merely because the compositor was early.
+        pipeline.set_test_now(start + Duration::from_micros(15_667));
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("early capture"),
+            StepOutcome::SkippedCadence
+        );
+        pipeline.set_test_now(start + Duration::from_micros(15_767));
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("newer early capture"),
+            StepOutcome::SkippedCadence
+        );
+        pipeline
+            .display_mut()
+            .set_behavior(id, FakeFrameBehavior::Timeout)
+            .expect("idle");
+        pipeline.set_test_now(start + Duration::from_micros(16_667));
+        assert_eq!(
+            pipeline.step(Duration::ZERO).expect("next slot"),
+            StepOutcome::Encoded {
+                packets: 1,
+                mode_changed: false
+            }
+        );
+        let packet = pipeline.queue_mut().pop().expect("encoded packet");
+        // FakeDisplay's first pixel advances by 7 per capture: 0, 7, 14.
+        assert_eq!(packet.payload[4], 14, "the newest early frame must win");
+        assert_eq!(pipeline.stats().frames_encoded, 2);
+        assert_eq!(pipeline.stats().frames_duplicated, 0);
+        let retained = pipeline.pending.as_ref().expect("allocation retained");
+        assert!(!retained.ready);
+        assert!(!retained.data.is_empty());
 
         pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn thirty_hz_content_is_sampled_at_every_other_slot() {
+        // A real 60 Hz monitor shows each 30 Hz picture twice. Dropping an
+        // early capture and repeating the older encoded picture is not
+        // equivalent, even if the total packet rate stays at 60.
+        let stats = moving_capture_stats(30_000);
+        assert!(
+            (55..=65).contains(&stats.frames_encoded),
+            "30 Hz content produced {} fresh frames in 2 s ({} repeats)",
+            stats.frames_encoded,
+            stats.frames_duplicated
+        );
+        assert!(
+            (50..=70).contains(&stats.frames_duplicated),
+            "30 Hz content produced {} repeats in 2 s",
+            stats.frames_duplicated
+        );
     }
 
     #[test]

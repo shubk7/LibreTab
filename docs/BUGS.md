@@ -84,11 +84,26 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | `f4c7cb3` |
 | B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | `ff27ed6` |
+| B-069 | fixed | core / video | all | Captures arriving before a refresh slot were discarded, so motion could still show older repeated pictures instead of the newest frame | this commit |
 | B-068 | fixed | core / video | Linux (all hosts with idle repeats) | Idle repeats consumed the stream slots during animation, leaving only about 5 fresh frames/s while the tablet still reported 60 decoded frames/s | `6f30af6` |
 | B-067 | fixed | android | Android | Pen and hover events read historical index 0 as the current sample, so an event without history failed to send and a real stroke dropped its newest position | `d09b24d` |
 | B-066 | fixed | input | Linux | KWin maps a synthetic pen and touchscreen onto one output instead of the logical desktop, so the desktop-spanning projection in ADR-0036 cannot reliably reach the virtual output | `710935b` |
 
 ## Entries
+
+### B-069: Early captures were discarded instead of shown at the next refresh
+
+- Status: fixed
+- Area: core / video pipeline
+- Platform: all display backends; reproduced on Linux with evdi
+- Found: 2026-12-14, when the maintainer reported that motion still felt damage-driven after B-068.
+- Steps to reproduce: capture a dirty frame just before a 60 Hz slot, then let the backend time out at that slot. On hardware, also play a 30 fps source and compare new-frame and repeat counters.
+- Expected: the newest early capture is presented at the next slot; a 30 Hz source gets 30 new frames and 30 repeats per second, and a fast source gets the newest picture at every 60 Hz slot.
+- Actual: the early frame was dropped. B-068's timestamp rule could delay a repeat, but it could not present the skipped pixels, so an older encoded picture could still be repeated and motion remained uneven.
+- Evidence: the new regression test initially returned `Idle`, not `Encoded`, at the slot. After the fix, two early captures are submitted and the encoded packet contains the second capture's marker pixel. On the tablet, a 120 fps test source produced 655 captures and 600 new frames with zero repeats over 10 seconds; a 30 fps source produced 301 captures, 299 new frames and 301 repeats; stopping the source produced 300 repeats and no new frames in 5 seconds. Decoder input-to-output latency was about 14-17 ms in these runs.
+- Root cause: the cadence gate only decided whether to encode a capture immediately. An early capture was discarded, and the timestamp-only B-068 state could not recover it when the slot arrived.
+- Fix: retain the newest early capture in one `PendingFrame`. Its allocation is reused at the same mode, a newer capture replaces it, a direct capture at the slot wins over it, and a mode change drops it. At each slot the pipeline encodes that retained picture; only when no new picture exists does it call `encode_last`. The queue remains bounded at one frame and the wire format is unchanged.
+- Regression test: `crates/libretab-core/src/pipeline.rs::tests::an_early_capture_is_shown_at_the_next_slot` verifies both the slot outcome and that the newer of two early captures is encoded. `moving_content_is_not_starved_by_idle_repeats` covers 65 Hz, `thirty_hz_content_is_sampled_at_every_other_slot` covers 30 Hz, and the existing static-repeat and forced-keyframe tests cover idle and recovery behavior.
 
 ### B-068: Idle repeats starved moving content down to about 5 fresh frames/s
 
@@ -103,6 +118,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 - Root cause: the capture wait ended at the next stream slot. If no capture arrived exactly then, `encode_last` emitted a repeat and advanced the cadence. The next real capture was then before the new slot and was discarded as early; at the following slot another repeat won instead. This phase-locked the pipeline into mostly repeats during continuous motion.
 - Fix: remember the last dirty capture. A repeat is now due at the later of the next stream slot and one frame interval after that capture, and a pending keyframe can still force an immediate repeat. Active content therefore gets its slots, while a genuinely idle screen continues to repeat at the stream rate.
 - Regression test: `crates/libretab-core/src/pipeline.rs::tests::moving_content_is_not_starved_by_idle_repeats`, a deterministic 65 Hz capture polled every millisecond with idle repeats enabled. Before the fix it produced 11 fresh frames and 110 repeats in two simulated seconds; the test requires 110-130 fresh frames and at most two repeats. Existing tests for static repeats, fresh content at a slot, and off-cadence keyframe recovery still pass.
+- Follow-up: B-069 replaced the timestamp-only rule with a retained latest-frame buffer after hardware testing showed that delaying a repeat was not enough to preserve the early picture.
 
 ### B-067: Pen and hover events never reached the host from the app
 
