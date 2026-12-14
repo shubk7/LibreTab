@@ -146,7 +146,9 @@ pub struct PipelineStats {
 /// arrives with no fresh capture, [`DisplayPipeline`] repeats the last frame
 /// instead. A capture that runs faster than the stream (KWin can commit an
 /// evdi output above the mode's nominal refresh) is sampled at the stream
-/// rate, so the next poll always picks up the newest content.
+/// rate, so the next poll always picks up the newest content. A slot is only
+/// filled with a repeat after a whole interval without a dirty capture, so an
+/// active source cannot be starved by its own idle-fill frames (B-068).
 #[derive(Debug, Clone, Copy)]
 struct FrameCadence {
     /// Stream frame interval.
@@ -223,6 +225,9 @@ pub struct DisplayPipeline<D: DisplayBackend, F> {
     cadence: FrameCadence,
     /// Repeat the last frame when capture is idle (ADR-0028).
     duplicate_idle_frames: bool,
+    /// When the last dirty capture arrived, used to keep idle repeats from
+    /// taking slots away from active content.
+    last_dirty_capture: Option<Instant>,
     /// Timestamp handed to the next encoded frame. A synthetic, evenly spaced
     /// timeline keeps the tablet decoder's presentation clock smooth even
     /// when capture jitters or stalls.
@@ -307,6 +312,7 @@ where
             force_keyframe: true,
             cadence: FrameCadence::new(preferred.refresh_mhz, now),
             duplicate_idle_frames: config.duplicate_idle_frames,
+            last_dirty_capture: None,
             next_pts_us: 0,
             stats: PipelineStats::default(),
             capture_times: TimingWindow::default(),
@@ -347,6 +353,7 @@ where
             force_keyframe,
             cadence,
             duplicate_idle_frames,
+            last_dirty_capture,
             next_pts_us,
             stats,
             capture_times,
@@ -355,11 +362,21 @@ where
             ..
         } = self;
 
-        // Do not wait past the next stream slot: a repeated frame must not be
-        // late by a whole poll interval.
+        // Do not wait past the next repeat deadline. That is the later of the
+        // next stream slot and one interval after the last dirty capture: an
+        // active capture must get a chance to fill the slot before we repeat
+        // the previous picture. Otherwise the repeat advances the cadence and
+        // every following real capture is rejected as early (B-068).
         let now = clock(test_now);
+        let idle_wait = last_dirty_capture.as_ref().map_or(Duration::ZERO, |last| {
+            cadence
+                .interval
+                .saturating_sub(now.saturating_duration_since(*last))
+        });
         let wait = if *duplicate_idle_frames {
-            cadence.wait(now).map_or(timeout, |due| timeout.min(due))
+            cadence
+                .wait(now)
+                .map_or(timeout, |due| timeout.min(due.max(idle_wait)))
         } else {
             timeout
         };
@@ -374,6 +391,9 @@ where
         if let Some(frame) = frame {
             capture_times.record(capture_started.elapsed());
             stats.frames_captured += 1;
+            if frame.is_dirty() {
+                *last_dirty_capture = Some(now);
+            }
 
             let mut mode_changed = false;
             let frame_mode = frame.mode;
@@ -450,12 +470,17 @@ where
             return Ok(outcome);
         }
 
-        // Nothing fresh was encoded. Once the stream slot arrives, repeat the
-        // last picture so the tablet keeps receiving a real-monitor signal. A
-        // keyframe request forces the repeat even off-cadence, so recovery
-        // does not wait for the next slot.
+        // Nothing fresh was encoded. Once the stream slot arrives and capture
+        // has been idle for a frame interval, repeat the last picture so the
+        // tablet keeps receiving a real-monitor signal. A keyframe request
+        // forces the repeat even off-cadence or right after a capture, so
+        // recovery does not wait for the next slot.
+        let capture_recent = last_dirty_capture
+            .as_ref()
+            .is_some_and(|last| now.saturating_duration_since(*last) < cadence.interval);
         if *duplicate_idle_frames
             && cadence.wait(now).is_some()
+            && (*force_keyframe || !capture_recent)
             && cadence.accept(now, *force_keyframe)
         {
             let keyframe = *force_keyframe;
@@ -1209,6 +1234,73 @@ mod tests {
             }
         );
         assert_eq!(pipeline.stats().frames_duplicated, 0);
+
+        pipeline.finish(None).expect("finish");
+    }
+
+    #[test]
+    fn moving_content_is_not_starved_by_idle_repeats() {
+        let mode = DisplayMode {
+            width: 16,
+            height: 16,
+            refresh_mhz: 60_000,
+        };
+        let mut pipeline = DisplayPipeline::start(
+            FakeDisplay::new(),
+            "FakeTab",
+            &caps(vec![mode], true),
+            duplicate_config(),
+            |mode, cfg| Ok(Box::new(StubEncoder::open(mode, cfg)?)),
+        )
+        .expect("start");
+        pipeline.queue_mut().pop().expect("StartDisplay");
+
+        let id = pipeline.output_id();
+        let start = Instant::now();
+        pipeline.set_test_now(start);
+        pipeline.step(Duration::ZERO).expect("first frame");
+        while pipeline.queue_mut().pop().is_some() {}
+
+        // A 65 Hz capture polled every millisecond. Between captures the
+        // backend times out, just as evdi does when the pipeline wakes it for
+        // a stream slot. A repeat must not consume that slot and make the next
+        // real capture early forever.
+        let capture_interval = Duration::from_micros(1_000_000_000 / 65_000);
+        let mut next_capture = capture_interval;
+        for tick in 1..=2_000 {
+            let elapsed = Duration::from_millis(tick);
+            let dirty = elapsed >= next_capture;
+            pipeline
+                .display_mut()
+                .set_behavior(
+                    id,
+                    if dirty {
+                        FakeFrameBehavior::Dirty
+                    } else {
+                        FakeFrameBehavior::Timeout
+                    },
+                )
+                .expect("set behavior");
+            if dirty {
+                next_capture += capture_interval;
+            }
+            pipeline.set_test_now(start + elapsed);
+            pipeline.step(Duration::ZERO).expect("step");
+            while pipeline.queue_mut().pop().is_some() {}
+        }
+
+        let stats = pipeline.stats();
+        assert!(
+            (110..=130).contains(&stats.frames_encoded),
+            "moving content produced {} fresh frames in 2 s ({} repeats)",
+            stats.frames_encoded,
+            stats.frames_duplicated
+        );
+        assert!(
+            stats.frames_duplicated <= 2,
+            "continuous motion produced {} repeats",
+            stats.frames_duplicated
+        );
 
         pipeline.finish(None).expect("finish");
     }

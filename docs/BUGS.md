@@ -84,10 +84,25 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | `f4c7cb3` |
 | B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | `ff27ed6` |
+| B-068 | fixed | core / video | Linux (all hosts with idle repeats) | Idle repeats consumed the stream slots during animation, leaving only about 5 fresh frames/s while the tablet still reported 60 decoded frames/s | this commit |
 | B-067 | fixed | android | Android | Pen and hover events read historical index 0 as the current sample, so an event without history failed to send and a real stroke dropped its newest position | `d09b24d` |
 | B-066 | fixed | input | Linux | KWin maps a synthetic pen and touchscreen onto one output instead of the logical desktop, so the desktop-spanning projection in ADR-0036 cannot reliably reach the virtual output | `710935b` |
 
 ## Entries
+
+### B-068: Idle repeats starved moving content down to about 5 fresh frames/s
+
+- Status: fixed
+- Area: core / video pipeline
+- Platform: reproduced on Linux with evdi; the faulty scheduler is shared, so any backend using `duplicate_idle_frames` was affected
+- Found: 2026-12-14, after the maintainer reported a persistently laggy tablet over both Wi-Fi and ADB.
+- Steps to reproduce: enable `duplicate_idle_frames`, put continuously changing content on the virtual output (the `spikes/s3-android-decode/latency-clock.html` page works), and sample `libretab status` over 10 seconds.
+- Expected: a 60 Hz animation produces close to 60 newly encoded frames per second; idle repeats only fill slots with no new content.
+- Actual: over one 10-second sample the host captured 650 frames but encoded only 47 new frames and repeated 553, with 603 cadence skips. The tablet nevertheless reported 60 decoded frames/s because repeats are ordinary coded frames, so its counter hid the problem.
+- Evidence: after the fix, the same animated page produced 646 captures, 591 new frames and only 9 repeats in 10 seconds (the remaining cadence skips are the expected 65-to-60 Hz sampling). After minimizing the page, a 5-second sample produced no new frames and 301 repeats, confirming that a static screen still gets its 60 Hz signal.
+- Root cause: the capture wait ended at the next stream slot. If no capture arrived exactly then, `encode_last` emitted a repeat and advanced the cadence. The next real capture was then before the new slot and was discarded as early; at the following slot another repeat won instead. This phase-locked the pipeline into mostly repeats during continuous motion.
+- Fix: remember the last dirty capture. A repeat is now due at the later of the next stream slot and one frame interval after that capture, and a pending keyframe can still force an immediate repeat. Active content therefore gets its slots, while a genuinely idle screen continues to repeat at the stream rate.
+- Regression test: `crates/libretab-core/src/pipeline.rs::tests::moving_content_is_not_starved_by_idle_repeats`, a deterministic 65 Hz capture polled every millisecond with idle repeats enabled. Before the fix it produced 11 fresh frames and 110 repeats in two simulated seconds; the test requires 110-130 fresh frames and at most two repeats. Existing tests for static repeats, fresh content at a slot, and off-cadence keyframe recovery still pass.
 
 ### B-067: Pen and hover events never reached the host from the app
 
