@@ -84,12 +84,26 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | `f4c7cb3` |
 | B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | `ff27ed6` |
-| B-069 | fixed | core / video | all | Captures arriving before a refresh slot were discarded, so motion could still show older repeated pictures instead of the newest frame | this commit |
+| B-070 | fixed | tooling / Tier 3 | Linux (KWin 6.8.3) | A temporary KWin script crashed the compositor while moving a test window to the evdi output | this commit |
+| B-069 | fixed | core / video | all | Captures arriving before a refresh slot were discarded, so motion could still show older repeated pictures instead of the newest frame | `f9e6f52` |
 | B-068 | fixed | core / video | Linux (all hosts with idle repeats) | Idle repeats consumed the stream slots during animation, leaving only about 5 fresh frames/s while the tablet still reported 60 decoded frames/s | `6f30af6` |
 | B-067 | fixed | android | Android | Pen and hover events read historical index 0 as the current sample, so an event without history failed to send and a real stroke dropped its newest position | `d09b24d` |
 | B-066 | fixed | input | Linux | KWin maps a synthetic pen and touchscreen onto one output instead of the logical desktop, so the desktop-spanning projection in ADR-0036 cannot reliably reach the virtual output | `710935b` |
 
 ## Entries
+
+### B-070: The temporary window-move script crashed KWin
+
+- Status: fixed (the hazardous call was removed from the test procedure)
+- Area: tooling / Tier 3 hardware testing
+- Platform: Linux, patched KWin 6.8.3, evdi output
+- Found: 2026-12-14, while preparing a full-screen animation for the B-069 measurements.
+- Steps to reproduce: call `workspace.sendClientToScreen(window, workspace.screens[1])` from a temporary KWin script for a window being moved to the evdi output.
+- Expected: the window changes output and KWin continues running.
+- Actual: KWin segfaulted and restarted; `coredumpctl` shows `LogicalOutput::geometry()` at the top, called through `Workspace::clientArea` and `Window::sendToOutput` from the scripting wrapper. This invalidated that round of streaming measurements and restored the evdi output as a mirror.
+- Root cause: the scripting call passed an output object into a KWin path that dereferenced an invalid output pointer. The exact upstream lifetime bug was not investigated; LibreTab product code does not call this API.
+- Fix: do not use that scripting API in the hardware procedure. `SDL_VIDEO_FULLSCREEN_DISPLAY=1 ffplay -fs` places the synthetic source on the desired output directly, and `kscreen-doctor` remains available for mirror-based tests. The safe commands are now in `docs/TESTING.md`.
+- Regression test: none — this was a temporary harness script and a compositor crash, not shipped LibreTab code. Prevention is the documented removal of the hazardous call rather than an automated test that could crash the dev session.
 
 ### B-069: Early captures were discarded instead of shown at the next refresh
 
