@@ -84,7 +84,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | `f4c7cb3` |
 | B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | `ff27ed6` |
-| B-070 | fixed | tooling / Tier 3 | Linux (KWin 6.8.3) | A temporary KWin script crashed the compositor while moving a test window to the evdi output | this commit |
+| B-070 | fixed | tooling / Tier 3 | Linux (KWin 6.8.3) | A temporary KWin script crashed the compositor while moving a test window to the evdi output | `a9d15e3` |
 | B-069 | fixed | core / video | all | Captures arriving before a refresh slot were discarded, so motion could still show older repeated pictures instead of the newest frame | `f9e6f52` |
 | B-068 | fixed | core / video | Linux (all hosts with idle repeats) | Idle repeats consumed the stream slots during animation, leaving only about 5 fresh frames/s while the tablet still reported 60 decoded frames/s | `6f30af6` |
 | B-067 | fixed | android | Android | Pen and hover events read historical index 0 as the current sample, so an event without history failed to send and a real stroke dropped its newest position | `d09b24d` |
