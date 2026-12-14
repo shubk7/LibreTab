@@ -64,7 +64,11 @@ internal object InputSender {
             return
         }
         try {
-            session.sendPen(phase, penSample(event, 0, width, height), history(event, width, height))
+            session.sendPen(
+                phase,
+                penSample(event, null, width, height),
+                history(event, width, height),
+            )
         } catch (e: Exception) {
             // Input is best-effort: a failed send must never break the stream.
             android.util.Log.w("LibreTab", "hover send failed: ${e.message}")
@@ -112,7 +116,7 @@ internal object InputSender {
         try {
             session.sendPen(
                 phase,
-                penSample(event, 0, width, height),
+                penSample(event, null, width, height),
                 history(event, width, height),
             )
         } catch (e: Exception) {
@@ -128,34 +132,34 @@ internal object InputSender {
         }
 
     /**
-     * One pen position. `history` is -1 for the current sample, otherwise the
-     * historical index.
+     * One pen position. `history` is `null` for the current sample, otherwise
+     * the historical index.
      */
     private fun penSample(
         event: MotionEvent,
-        history: Int,
+        history: Int?,
         width: Int,
         height: Int,
     ): PenInputSample {
-        val x = if (history < 0) event.x else event.getHistoricalX(0, history)
-        val y = if (history < 0) event.y else event.getHistoricalY(0, history)
-        val pressure = if (history < 0) {
+        val x = if (history == null) event.x else event.getHistoricalX(0, history)
+        val y = if (history == null) event.y else event.getHistoricalY(0, history)
+        val pressure = if (history == null) {
             event.pressure
         } else {
             event.getHistoricalPressure(0, history)
         }
-        val time = if (history < 0) event.eventTime else event.getHistoricalEventTime(history)
-        val tilt = if (history < 0) {
+        val time = if (history == null) event.eventTime else event.getHistoricalEventTime(history)
+        val tilt = if (history == null) {
             event.getAxisValue(MotionEvent.AXIS_TILT)
         } else {
             event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, history)
         }
-        val orientation = if (history < 0) {
+        val orientation = if (history == null) {
             event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
         } else {
             event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, 0, history)
         }
-        val distance = if (history < 0) {
+        val distance = if (history == null) {
             event.getAxisValue(MotionEvent.AXIS_DISTANCE)
         } else {
             event.getHistoricalAxisValue(MotionEvent.AXIS_DISTANCE, 0, history)

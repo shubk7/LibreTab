@@ -84,9 +84,25 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | `f4c7cb3` |
 | B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | `ff27ed6` |
+| B-067 | fixed | android | Android | Pen and hover events read historical index 0 as the current sample, so an event without history failed to send and a real stroke dropped its newest position | this commit |
 | B-066 | fixed | input | Linux | KWin maps a synthetic pen and touchscreen onto one output instead of the logical desktop, so the desktop-spanning projection in ADR-0036 cannot reliably reach the virtual output | `710935b` |
 
 ## Entries
+
+### B-067: Pen and hover events never reached the host from the app
+
+- Status: fixed
+- Area: input (Android)
+- Platform: Android, Tab S6 Lite, app over ADB
+- Found: 2026-12-14, M4 hardware validation, driving the app's pen path with `adb shell input stylus motionevent` instead of the S Pen.
+- Steps to reproduce: start a session, then `adb shell input stylus motionevent DOWN 1000 600` followed by `UP`; watch logcat.
+- Expected: a pen frame with the current position plus any historical samples, and the host switching to the virtual output.
+- Actual: `W LibreTab: pen send failed: historyPos 0 out of range for MotionEvent {... toolType[0]=STYLUS ...}`; nothing reached the host. With a real S Pen every event carries 4-8 historical samples, so the send succeeded, but the "current" sample was read as `getHistoricalX(0, 0)` — the oldest sample — while `history()` sent it a second time and dropped the newest position.
+- Evidence: the logcat warning; `MotionEvent.getHistorical*(0, pos)` throws once `pos >= historySize`, and the shell's stylus events have `historySize == 0`. After the fix the same command is accepted (the daemon logged `phase=Down x=32768 y=32768 tool=Pen` for a 1000,600 tap on a 2000x1200 view) and `org.kde.KWin.activeOutputName` changed from `eDP-1` to `DVI-I-1`.
+- Root cause: `InputSender.sendPen` and `sendHover` passed `0` to `penSample` where the function documents `-1` as "current"; the current position was therefore looked up in the history array. Only the history loop's `0` was correct.
+- Fix: `penSample` takes `history: Int?`; the current calls pass `null` and the history loop passes an index.
+- Regression test: none automated — `MotionEvent` only exists on a device and the app has no instrumented test harness or emulator yet (R-008). The Tier 3 check is `adb shell input stylus motionevent DOWN/MOVE/UP <x> <y>` in a live session: logcat must show no "pen send failed" and the host's `activeOutputName` must become `DVI-I-1`. The shell does not set pressure, tilt or distance, so those fields still need the real S Pen.
+- Notes: the same command is a useful stand-in for the S Pen's positions at the app boundary, which is how the bug was found.
 
 ### B-066: KWin maps a synthetic pen and touchscreen onto one output, not the desktop
 
