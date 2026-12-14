@@ -17,8 +17,9 @@
 //!
 //! `busctl` (systemd) is used instead of linking a D-Bus library: this crate
 //! already shells out to `kscreen-doctor` for the layout, and a handful of calls
-//! per session does not justify a new dependency tree. The calls are made on the
-//! session reader thread, never on the video path.
+//! per session does not justify a new dependency tree. The calls run on the
+//! input mapping worker, never on the video path or the session reader that
+//! injects motion events (B-071).
 
 use std::process::Command;
 

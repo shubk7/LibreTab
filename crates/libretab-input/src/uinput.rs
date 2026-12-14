@@ -7,7 +7,9 @@
 //! Both devices declare absolute axes spanning `0..=65535`. The compositor
 //! spreads those over the output the device is assigned to, and both devices are
 //! assigned to the virtual output through KWin (see [`crate::kwin`]), so tablet
-//! coordinates are passed through unchanged (see [`crate::layout`]).
+//! coordinates are passed through unchanged (see [`crate::layout`]). Layout
+//! queries and assignment run on a dedicated worker; the motion path reads only
+//! the cached mapping (B-071).
 //!
 //! `ABS_X`/`ABS_Y` must carry a non-zero resolution: libinput ignores a tablet
 //! without it ("missing tablet capabilities: resolution"), which is why the
@@ -16,7 +18,10 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -78,148 +83,180 @@ pub fn device_ids() -> [DeviceId; 2] {
     ]
 }
 
+/// Shared, cached compositor state. Subprocess calls never hold this lock.
+type SharedMapping = Arc<Mutex<OutputMapping>>;
+
+fn lock_mapping(mapping: &SharedMapping) -> MutexGuard<'_, OutputMapping> {
+    mapping
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Refresh a clone off-lock, then publish it atomically if the query worked.
+fn refresh_shared(mapping: &SharedMapping) -> Result<(), LayoutError> {
+    let mut candidate = lock_mapping(mapping).clone();
+    let result = candidate.refresh();
+    if result.is_ok() {
+        *lock_mapping(mapping) = candidate;
+    }
+    result
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct AssignmentState {
+    assigned: bool,
+    warned: bool,
+}
+
+/// Assign the devices without holding the mapping lock during D-Bus calls.
+fn assign_devices(mapping: &SharedMapping, state: &mut AssignmentState) {
+    let output = {
+        let mapping = lock_mapping(mapping);
+        if !mapping.is_available() {
+            state.assigned = false;
+            return;
+        }
+        mapping.output.clone()
+    };
+    match kwin::assign_to_output(&output, &device_ids()) {
+        Ok(2) => {
+            if !state.assigned {
+                tracing::info!(output, "input devices assigned to the virtual output");
+            }
+            state.assigned = true;
+        }
+        Ok(assigned) => {
+            tracing::debug!(
+                assigned,
+                expected = 2,
+                output,
+                "not every input device is known to the compositor yet"
+            );
+            state.assigned = false;
+        }
+        Err(err) => {
+            state.assigned = false;
+            // Once per session at warn level, then at debug: a compositor
+            // without the interface (not KWin) would otherwise log every
+            // attempt forever.
+            if state.warned {
+                tracing::debug!(%err, "could not assign the input devices again");
+            } else {
+                state.warned = true;
+                tracing::warn!(
+                    %err,
+                    "could not assign the input devices to the virtual output; \
+                     touch and pen may land on another screen"
+                );
+            }
+        }
+    }
+}
+
+/// Own all slow compositor work so the session reader only injects events.
+fn mapping_loop(mapping: SharedMapping, stop: mpsc::Receiver<()>, mut state: AssignmentState) {
+    loop {
+        // A failed query keeps the previous cached layout. Assignment is
+        // retried even when the output disappears and returns with a new UUID.
+        let _ = refresh_shared(&mapping);
+        assign_devices(&mapping, &mut state);
+        let interval = if state.assigned {
+            LAYOUT_REFRESH
+        } else {
+            LAYOUT_RETRY
+        };
+        match stop.recv_timeout(interval) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 /// A uinput-backed [`InputSink`] with one pen tablet and one touchscreen.
 #[derive(Debug)]
 pub struct UinputSink {
     pen: VirtualDevice,
     touch: VirtualDevice,
-    mapping: OutputMapping,
-    last_refresh: Instant,
-    /// Whether both devices have been assigned to the output.
-    assigned: bool,
-    /// Whether a failed assignment has already been reported at warn level.
-    warned: bool,
+    mapping: SharedMapping,
+    mapping_stop: Option<mpsc::Sender<()>>,
+    mapping_worker: Option<JoinHandle<()>>,
     pen_encoder: PenEncoder,
     touch_encoder: TouchEncoder,
 }
 
 impl UinputSink {
-    /// Create both devices and assign them to the mapping's output.
+    /// Create both devices and start the compositor mapping worker.
     ///
     /// # Errors
-    /// Fails when `/dev/uinput` cannot be opened (missing permission or module)
-    /// or when a device cannot be registered. The caller should log and carry
-    /// on without input rather than end the stream.
+    /// Fails when `/dev/uinput` cannot be opened (missing permission or module),
+    /// when a device cannot be registered, or when the worker cannot start. The
+    /// caller should log and carry on without input rather than end the stream.
     pub fn open(mapping: OutputMapping) -> Result<Self, InputError> {
         let pen = build_pen_device().map_err(|err| device_error("pen", err))?;
         let touch = build_touch_device().map_err(|err| device_error("touchscreen", err))?;
-        let mut sink = Self {
+        let mapping = Arc::new(Mutex::new(mapping));
+        let mut state = AssignmentState::default();
+        // This first assignment may block while KWin discovers the new devices,
+        // but no input is being read yet. Later refreshes belong to the worker.
+        assign_devices(&mapping, &mut state);
+
+        let (stop, stopped) = mpsc::channel();
+        let worker_mapping = Arc::clone(&mapping);
+        let worker = thread::Builder::new()
+            .name("libretab-input-mapping".to_owned())
+            .spawn(move || mapping_loop(worker_mapping, stopped, state))
+            .map_err(|err| {
+                InputError::Device(format!("could not start the input mapping worker: {err}"))
+            })?;
+
+        Ok(Self {
             pen,
             touch,
             mapping,
-            last_refresh: Instant::now(),
-            assigned: false,
-            warned: false,
+            mapping_stop: Some(stop),
+            mapping_worker: Some(worker),
             pen_encoder: PenEncoder::default(),
             touch_encoder: TouchEncoder::default(),
-        };
-        // The output is usually still missing at this point (the daemon creates
-        // the devices before the compositor enables evdi), so a failure here is
-        // expected; `map_point` retries once the layout shows the output.
-        sink.assign_devices();
-        Ok(sink)
+        })
     }
 
     /// Re-read the compositor layout, for example when a screen is plugged in.
     ///
+    /// This explicit call may block on `kscreen-doctor`; the session's motion
+    /// path never calls it. The background worker uses the same off-lock query.
+    ///
     /// # Errors
     /// Returns the query error; the previous layout stays in use.
     pub fn refresh_layout(&mut self) -> Result<(), LayoutError> {
-        self.mapping.refresh()
+        refresh_shared(&self.mapping)
     }
 
     /// The output rectangle currently in use.
     #[must_use]
     pub fn geometry(&self) -> Option<OutputGeometry> {
-        self.mapping.geometry()
+        lock_mapping(&self.mapping).geometry()
     }
 
-    /// The output connector name input is mapped onto.
-    #[must_use]
-    pub fn output(&self) -> &str {
-        &self.mapping.output
-    }
-
-    /// Tell the compositor that both devices belong to the virtual output.
+    /// Map one tablet point against the cached output availability.
     ///
-    /// KWin assigns every tablet and touchscreen to one output (B-066), and the
-    /// assignment only works once the output exists, so this runs again on every
-    /// layout refresh. A failure is logged rather than returned: input may still
-    /// reach the active output, and the session must not lose its stream.
-    fn assign_devices(&mut self) {
-        if !self.mapping.is_available() {
-            return;
-        }
-        match kwin::assign_to_output(&self.mapping.output, &device_ids()) {
-            Ok(2) => {
-                if !self.assigned {
-                    tracing::info!(
-                        output = self.mapping.output,
-                        "input devices assigned to the virtual output"
-                    );
-                }
-                self.assigned = true;
-            }
-            Ok(assigned) => {
-                tracing::debug!(
-                    assigned,
-                    expected = 2,
-                    output = self.mapping.output,
-                    "not every input device is known to the compositor yet"
-                );
-                self.assigned = false;
-            }
-            Err(err) => {
-                self.assigned = false;
-                // Once per session at warn level, then at debug: a compositor
-                // without the interface (not KWin) would otherwise log every
-                // attempt forever.
-                if self.warned {
-                    tracing::debug!(%err, "could not assign the input devices again");
-                } else {
-                    self.warned = true;
-                    tracing::warn!(
-                        %err,
-                        "could not assign the input devices to the virtual output; \
-                         touch and pen may land on another screen"
-                    );
-                }
-            }
-        }
+    /// No compositor query or D-Bus call is made here: those run on the mapping
+    /// worker. Keeping them here stalled motion by about a second every 30 s
+    /// (B-071).
+    fn map_point(&self, x: u16, y: u16) -> Result<(u16, u16), InputError> {
+        lock_mapping(&self.mapping).map(x, y)
     }
+}
 
-    /// Map one tablet point, re-reading the layout when it goes stale or when
-    /// a mapping fails.
-    fn map_point(&mut self, x: u16, y: u16) -> Result<(u16, u16), InputError> {
-        // Re-read the layout on a timer, and retry faster while the devices are
-        // not assigned: the compositor may not have registered them yet when
-        // they were just created, and an unassigned device follows the active
-        // output, so the first contact would otherwise land on the wrong screen.
-        let stale = self.last_refresh.elapsed() >= LAYOUT_REFRESH;
-        let unassigned = !self.assigned && self.last_refresh.elapsed() >= LAYOUT_RETRY;
-        if stale || unassigned {
-            self.last_refresh = Instant::now();
-            if self.mapping.refresh().is_ok() {
-                // Outputs can come back with a new UUID, which drops the
-                // devices' assignment; re-assert it while the layout is fresh.
-                self.assign_devices();
-            }
+impl Drop for UinputSink {
+    fn drop(&mut self) {
+        if let Some(stop) = self.mapping_stop.take() {
+            let _ = stop.send(());
         }
-        match self.mapping.map(x, y) {
-            Ok(point) => Ok(point),
-            Err(err) => {
-                // Retry at most once per LAYOUT_RETRY so a disabled output does
-                // not turn every event into a D-Bus round trip.
-                if self.last_refresh.elapsed() >= LAYOUT_RETRY {
-                    self.last_refresh = Instant::now();
-                    if self.mapping.refresh().is_ok() {
-                        self.assign_devices();
-                    }
-                    if let Ok(point) = self.mapping.map(x, y) {
-                        return Ok(point);
-                    }
-                }
-                Err(err)
+        if let Some(worker) = self.mapping_worker.take() {
+            // A D-Bus call already in progress finishes first. This is session
+            // teardown, not the motion path, so joining cannot delay input.
+            if worker.join().is_err() {
+                tracing::debug!("the input mapping worker panicked");
             }
         }
     }

@@ -84,6 +84,7 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-063 | fixed | daemon | all | A session that ended on its own (app killed, network lost) was never reaped, so `status` said idle while `connect` kept answering "already connected" | this commit |
 | B-064 | fixed | daemon | all | After a Wi-Fi tablet lost its link, the daemon kept reporting `streaming` indefinitely because the session thread was blocked in a TCP write with no timeout | `f4c7cb3` |
 | B-065 | fixed | input | Linux | Input mapping read output geometry from KWin's `supportInformation`, which reports the primary output's rectangle for every screen, so a second output mapped onto the laptop panel | `ff27ed6` |
+| B-071 | fixed | input | Linux | Periodic layout and device-assignment work blocked the input reader for about a second, making the pointer stall and jump | this commit |
 | B-070 | fixed | tooling / Tier 3 | Linux (KWin 6.8.3) | A temporary KWin script crashed the compositor while moving a test window to the evdi output | `a9d15e3` |
 | B-069 | fixed | core / video | all | Captures arriving before a refresh slot were discarded, so motion could still show older repeated pictures instead of the newest frame | `f9e6f52` |
 | B-068 | fixed | core / video | Linux (all hosts with idle repeats) | Idle repeats consumed the stream slots during animation, leaving only about 5 fresh frames/s while the tablet still reported 60 decoded frames/s | `6f30af6` |
@@ -91,6 +92,20 @@ Status values: `open`, `investigating`, `fixed`, `wontfix` (with reason), `dupli
 | B-066 | fixed | input | Linux | KWin maps a synthetic pen and touchscreen onto one output instead of the logical desktop, so the desktop-spanning projection in ADR-0036 cannot reliably reach the virtual output | `710935b` |
 
 ## Entries
+
+### B-071: Compositor maintenance stalled pen input for about a second
+
+- Status: fixed
+- Area: input
+- Platform: Linux (KWin), session reader thread
+- Found: 2026-12-14, while investigating the maintainer's report that the pointer lagged behind motion despite improved video pacing.
+- Steps to reproduce: move the pen continuously for longer than 30 seconds with input assigned to the virtual output. The same synchronous path is exercised by `just input-probe --pen-only --at 32767,32767`.
+- Expected: motion injection never waits for compositor layout or device-assignment maintenance.
+- Actual: `map_point` synchronously ran `kscreen-doctor` and then enumerated every KWin input device with a separate `busctl` process every 30 seconds. The probe took 1.121 s in this environment; one manager query took about 31 ms and roughly two dozen device queries were made per refresh. Input events arriving during that work accumulated and then caught up in a burst.
+- Evidence: after moving the work to the worker, temporary daemon instrumentation reported zero input frames over 25 ms during 36 seconds of continuous S Pen swipes, crossing the refresh boundary. The pen still activated `DVI-I-1` from `eDP-1`, confirming that output assignment continued to work.
+- Root cause: slow compositor discovery was on the same thread that decoded and injected motion. Holding the layout in the sink also made a naive background refresh risk blocking on its mutex during the query.
+- Fix: a dedicated `libretab-input-mapping` worker owns periodic refresh and assignment. It clones the cached `OutputMapping`, runs `kscreen-doctor` and D-Bus calls without the mapping lock, and publishes a successful result by replacement. `map_point` now performs only the cached availability check and coordinate pass-through. The worker retries every 2 seconds until assigned, then every 30 seconds, and is stopped and joined during session teardown.
+- Regression test: no automated test; reproducing the stall requires live KWin, `/dev/uinput` and subprocess timing. Hardware validation used a 25 ms slow-frame warning around `apply_input_frame`, removed after the run. The existing 23 input unit tests still pass.
 
 ### B-070: The temporary window-move script crashed KWin
 
