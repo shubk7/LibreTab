@@ -17,8 +17,9 @@ Per-OS implementation notes. Items marked **(verify)** need a spike before being
 
 ### Input: uinput
 - Create virtual devices through `/dev/uinput`: a touchscreen device and a tablet (pen) device. Pen axes: `ABS_X/Y`, `ABS_PRESSURE`, `ABS_TILT_X/Y`, `ABS_DISTANCE`, plus `BTN_TOOL_PEN`, `BTN_TOUCH`, `BTN_STYLUS`, `BTN_STYLUS2`.
-- Mapping a device to a specific output is compositor-specific. KWin supports per-device output mapping through its input device settings (D-Bus). **(verify the exact mechanism in spike S6.)**
-- Permissions: a udev rule or uaccess ACL for `/dev/uinput`, installed by the package. Don't ask users to run the daemon as root.
+- `ABS_X`/`ABS_Y` need a resolution (100 units/mm works) or libinput ignores the device with "missing tablet capabilities: resolution" (S11).
+- Mapping a device to a specific output is compositor-specific. KWin exposes per-output geometry as text in `org.kde.KWin` `supportInformation` (`Geometry: x,y,WxH`, already scale-adjusted); `kscreen-doctor --json` has no positions. There is no per-device D-Bus API, so "map to output" can only be scripted through `kcminputrc` + `reloadConfig`. Plan: scale absolute coordinates into the output rectangle from `supportInformation`, with a manual override; **(verify with two outputs in S11.)**
+- Permissions: a udev rule or uaccess ACL for `/dev/uinput`, installed by the package. Don't ask users to run the daemon as root. (The dev machine happens to grant the seat user access already.)
 
 ### Camera and audio
 - Camera: `v4l2loopback` (another DKMS module). Many apps (browsers, OBS, conferencing) still rely on V4L2, so PipeWire alone is not enough yet. Use `exclusive_caps=1` and a stable device label.
