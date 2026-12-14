@@ -147,7 +147,7 @@ Protocol v0 is version `0.1` (`major.minor`). Major versions must match exactly.
 
 - Coordinates are normalized to the tablet display (0..65535 or float) and mapped to the virtual output on the host.
 - Pen fields: position, pressure (0..1), tilt x/y, hover distance when available, tool type (pen/eraser), button state. The Android side reads them from `MotionEvent`; the host maps to uinput tablet axes or Windows pen pointer info.
-- The S Pen on the Tab S6 Lite is, as far as we know, EMR based. **(verify exactly which fields it reports in the pen spike.)**
+- Measured on the Tab S6 Lite (`spikes/s10-spen`): `sec_e-pen` reports real pressure 0..1 (4096 levels), `AXIS_TILT` 0..0.87 rad and `AXIS_ORIENTATION` ±π (both needed for tilt x/y in degrees), hover distance only in `HOVER_*` events (~0.1 mm units, 0..111), one side button (`BUTTON_STYLUS_PRIMARY`), no eraser tool, and ~60 `MotionEvent`s/s that each carry 4–8 historical samples spaced 2–3 ms. Forward the historical samples; sending one position per event would drop most of a stroke.
 
 ## Latency instrumentation
 
