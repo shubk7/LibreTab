@@ -2,8 +2,8 @@
 # Build the Linux release bundle into dist/ (layout: docs/PLATFORMS.md).
 #
 # Only the pieces that exist today are included: the daemon, the CLI, the
-# dashboard, the systemd user unit, a desktop entry and the install/uninstall
-# scripts. The udev rules (input) join the bundle with their milestone.
+# dashboard, the systemd user unit, the desktop entry, the input udev rule and
+# the install/uninstall scripts.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -40,6 +40,8 @@ install -Dm644 packaging/linux/libretab.desktop \
   "$stage/share/applications/libretab.desktop"
 install -Dm644 packaging/linux/libretab.svg \
   "$stage/share/icons/hicolor/scalable/apps/libretab.svg"
+install -Dm644 packaging/linux/60-libretab.rules \
+  "$stage/lib/udev/rules.d/60-libretab.rules"
 install -Dm755 packaging/linux/install.sh "$stage/install.sh"
 install -Dm755 packaging/linux/uninstall.sh "$stage/uninstall.sh"
 install -Dm644 packaging/linux/README.md "$stage/README.md"
@@ -58,6 +60,7 @@ for path in \
   lib/systemd/user/libretab.service \
   share/applications/libretab.desktop \
   share/icons/hicolor/scalable/apps/libretab.svg \
+  lib/udev/rules.d/60-libretab.rules \
   install.sh \
   uninstall.sh \
   README.md \

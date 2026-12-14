@@ -2,8 +2,8 @@
 # Install LibreTab from a release bundle.
 #
 # Copies files only: it never runs systemctl, never asks for sudo and never
-# touches an existing trust store. Prints the two commands needed to enable
-# the user service.
+# touches an existing trust store. Prints the commands needed to enable the
+# user service and to install the input udev rule.
 set -euo pipefail
 
 prefix="${HOME}/.local"
@@ -50,6 +50,8 @@ unitdir="$prefix/lib/systemd/user"
 docdir="$prefix/share/doc/libretab"
 appdir="$prefix/share/applications"
 icondir="$prefix/share/icons/hicolor/scalable/apps"
+rules_src="$here/lib/udev/rules.d/60-libretab.rules"
+rules_dir="/etc/udev/rules.d"
 
 for dir in "$bindir" "$unitdir" "$docdir" "$appdir" "$icondir"; do
   if ! mkdir -p "$dir" 2>/dev/null || [ ! -w "$dir" ]; then
@@ -78,6 +80,15 @@ sed -i "s|^ExecStart=%h/.local/bin/libretabd|ExecStart=${escaped}/bin/libretabd|
 # bin directory is not on PATH.
 sed -i "s|@PREFIX@|${escaped}|g" "$appdir/libretab.desktop"
 
+# A system-wide install already runs as root, so it can also place the rule.
+# A per-user install must not silently use sudo; it prints the command below.
+if [ "$prefix" = "/usr/local" ] && [ -f "$rules_src" ]; then
+  install -m644 "$rules_src" "$rules_dir/60-libretab.rules"
+  udevadm control --reload 2>/dev/null || true
+  udevadm trigger --subsystem-match=misc 2>/dev/null || true
+  echo "Installed the input udev rule in $rules_dir"
+fi
+
 install -m644 "$here/README.md" "$docdir/README.md"
 install -m644 "$here/LICENSE" "$docdir/LICENSE"
 
@@ -95,4 +106,9 @@ Enable the background daemon (optional):
 The unit starts \`libretabd --display evdi\`. evdi itself is not bundled:
 install it from your distribution (DKMS) and run \`libretab doctor\` to check
 the host before pairing a tablet.
+
+Touch and pen input need write access to /dev/uinput. Install the bundled
+udev rule once (it grants the seat user access, no root daemon):
+  sudo install -m644 "$rules_src" "$rules_dir/60-libretab.rules"
+  sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=misc
 EOF

@@ -102,6 +102,7 @@ fn collect(socket: &Path) -> Vec<Check> {
         evdi_add_check(Path::new("/sys")),
         libevdi_check(),
         drm_check(Path::new("/dev/dri")),
+        uinput_check(Path::new("/dev/uinput")),
         store_check(),
         settings_check(data_dir.as_deref().ok()),
         daemon_check(socket),
@@ -286,6 +287,31 @@ fn display_helper_check() -> Check {
         Err(err) => Check::fail(
             "display helper",
             format!("running but the frame ring query failed: {err}"),
+        ),
+    }
+}
+
+/// Touch and pen injection needs write access to `/dev/uinput`.
+///
+/// Opening the node does not create a device, so this is a read-only probe.
+/// A missing rule is a warning, not a failure: video streaming works without
+/// input, and doctor already explains how to install the rule.
+fn uinput_check(node: &Path) -> Check {
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+    {
+        Ok(_) => Check::ok("input (uinput)", "/dev/uinput is writable"),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Check::warn(
+            "input (uinput)",
+            "install packaging/linux/60-libretab.rules (grants the seat user access), then udevadm control --reload",
+        ),
+        Err(err) => Check::warn(
+            "input (uinput)",
+            format!(
+                "/dev/uinput is not usable: {err}; load the uinput module to enable touch and pen"
+            ),
         ),
     }
 }

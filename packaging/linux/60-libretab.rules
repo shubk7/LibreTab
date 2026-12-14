@@ -1,0 +1,10 @@
+# LibreTab input injection (M4).
+#
+# libretabd creates a virtual touchscreen and pen tablet through /dev/uinput.
+# The `uaccess` tag makes systemd-logind grant the user of the active seat an
+# ACL on the node, so the daemon runs unprivileged without adding the user to
+# the `input` group.
+#
+# `static_node` makes udev create /dev/uinput at boot even when the module is
+# loaded later, which is what the session needs after a fresh start.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

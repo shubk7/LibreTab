@@ -53,6 +53,13 @@ for dir in "$docdir" "$unitdir" "$appdir" "$icondir"; do
   rmdir "$dir" 2>/dev/null || true
 done
 
+rules="/etc/udev/rules.d/60-libretab.rules"
+if [ "$prefix" = "/usr/local" ] && [ -e "$rules" ]; then
+  rm -f "$rules"
+  udevadm control --reload 2>/dev/null || true
+  echo "Removed the input udev rule from /etc/udev/rules.d"
+fi
+
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/libretab"
 cat <<EOF
 Removed LibreTab from $prefix
